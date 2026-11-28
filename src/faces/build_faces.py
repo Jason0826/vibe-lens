@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """三胞胎实验：同一份体检数据 × 三张脸。产物在 out/koi-faces/。"""
-import sys, json, datetime
+import sys, json, datetime, argparse
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 ROOT = Path(__file__).resolve().parents[2]
-DATA = ROOT / "out" / "koi"
-OUT = ROOT / "out" / "koi-faces"
+ap = argparse.ArgumentParser()
+ap.add_argument("--data", default=str(ROOT / "out" / "koi"), help="graph.json/findings.json 所在目录")
+ap.add_argument("--out", default=str(ROOT / "out" / "koi-faces"))
+args = ap.parse_args()
+DATA = Path(args.data)
+OUT = Path(args.out)
 
 graph = json.loads((DATA / "graph.json").read_text(encoding="utf-8"))
 findings = json.loads((DATA / "findings.json").read_text(encoding="utf-8"))

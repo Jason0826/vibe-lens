@@ -3,7 +3,8 @@
 """
 vibe-lens 自检（quick-test）：对已知夹具跑扫描器，逐项断言期望值。
 这里专治"报告数字造假"一类 bug——尤其验证：报告的 file:line 必须能在
-源文件对应行找到 sample 文本（2026-11-28 行号偏移事故的回归测试）。
+源文件对应行找到 sample 文本（2026-11-28 行号偏移事故的回归测试），
+以及传递死码链必须被抓到（dead_a→dead_b，零引用检查的天盲区）。
 """
 import importlib.util
 import sys
@@ -27,18 +28,23 @@ def check(name, cond, detail=""):
 f = vibe_lens.scan(FIXTURE, Path(tempfile.mkdtemp()) / "fixture", analyze=False)
 t = f["totals"]
 
-check("夹具共 5 个 dart 文件", t["dart_files"] == 5, str(t))
+check("夹具共 7 个 dart 文件（5 + 死码链 2）", t["dart_files"] == 7, str(t))
 check("main 可达 4（main/live/dup_a/dup_b）", t["reachable_from_main"] == 4, str(t))
-check("孤儿恰好是 lib/orphan.dart", f["orphans"] == ["lib/orphan.dart"], str(f["orphans"]))
-check("传递死码 0", t["transitive_dead"] == 0, str(t))
+check("孤儿 = dead_a + orphan（零引用）",
+      f["orphans"] == ["lib/dead_a.dart", "lib/orphan.dart"], str(f["orphans"]))
+check("传递死码 = dead_b（被死掉的 dead_a 引用）",
+      [d["file"] for d in f["transitive_dead"]] == ["lib/dead_b.dart"]
+      and f["transitive_dead"][0]["referenced_by"] == ["lib/dead_a.dart"],
+      str(f["transitive_dead"]))
 check("仅测试引用 0", t["test_only"] == 0, str(t))
 
 cross = [c for c in f["clones_human"] if c["cross_file"]]
 check("跨文件克隆簇 ≥1（dup_a ↔ dup_b）", len(cross) >= 1, str(len(cross)))
 
 # 行号真实性：报告的 start 行反查源文件，归一化后必须等于 sample[0]
+import re
 def norm(s):
-    return __import__("re").sub(r"\s+", " ", LINE_COMMENT.sub("", s).strip())
+    return re.sub(r"\s+", " ", LINE_COMMENT.sub("", s).strip())
 
 line_truth, checked = True, 0
 for c in cross:
