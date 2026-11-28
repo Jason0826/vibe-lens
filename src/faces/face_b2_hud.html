@@ -47,13 +47,14 @@
 </div>
 <div id="main">
   <div id="map"></div>
+  <div id="reset" style="position:fixed;right:346px;bottom:42px;background:#0a1220f2;border:1px solid var(--cyan);border-radius:6px;padding:6px 14px;cursor:pointer;color:#22d3ee;font-size:12px;z-index:60" onclick="clearFocus()">⤢ 回主视图</div>
   <div id="info"><span class="x" onclick="clearFocus()">✕</span><div id="info-body"></div></div>
   <div id="rail">
     <h2>▍威胁清单（点它 → 全图变暗只亮现场）</h2>
     <div id="clusters"></div>
     <h2>▍板块体量</h2>
     <div class="bars" id="bars"></div>
-    <div class="hint">点图上节点 = 看它是谁/连着谁，其余变暗 · 点空白处 = 恢复全图</div>
+    <div class="hint">点节点=聚焦看它 · 回主视图的三个出口: 点空白 / 按 Esc / 右下「⤢ 回主视图」按钮</div>
   </div>
 </div>
 <div class="legend">
@@ -127,7 +128,9 @@ setInterval(()=>{ pulseOn=!pulseOn;
 const STATUS_CN = { entry:"入口 main", ok:"活代码", orphan:"零引用孤儿", dead:"传递死码", testonly:"仅测试引用" };
 const infoBox = document.getElementById("info"), infoBody = document.getElementById("info-body");
 function showInfo(html){ infoBody.innerHTML = html; infoBox.style.display = "block"; }
-function clearFocus(){ cy.elements().removeClass("dimmed focusN focusE"); infoBox.style.display = "none"; }
+function clearFocus(){ cy.elements().removeClass("dimmed focusN focusE"); infoBox.style.display = "none";
+  cy.animate({ fit:{ eles: cy.elements(), padding: 50 } }, { duration: 400 }); }
+document.addEventListener("keydown", e => { if (e.key === "Escape") clearFocus(); });
 cy.on("tap", e => { if (e.target === cy) clearFocus(); });
 
 cy.on("tap", "node", e => {
