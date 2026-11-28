@@ -20,6 +20,7 @@
     python test/mutate_check.py [--self-check <被看守的检查脚本>]
 """
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -39,7 +40,7 @@ FIXTURE = ROOT / "testdata" / "fixture"
 def m1_hide_orphan(d: Path):
     """孤儿被藏 → 文件数与孤儿清单必须对不上（断言：共 7 文件 / 孤儿清单）。"""
     (d / "lib" / "orphan.dart").unlink()
-    return "删除 lib/orphan.dart（零引用孤儿）"
+    return "删除 lib/orphan.dart（零引用孤儿）", None
 
 def m2_heal_dead_chain(d: Path):
     """传递死码链上游被治好 → dead_b 应回落成零引用孤儿（断言：传递死码链）。"""
@@ -47,7 +48,7 @@ def m2_heal_dead_chain(d: Path):
         "/// 【变异 M2】传递死码链上游被治好：不再引用 dead_b。\n"
         "String deadChainStart() => 'chain healed';\n",
         encoding="utf-8")
-    return "重写 lib/dead_a.dart（掐断对 dead_b 的引用）"
+    return "重写 lib/dead_a.dart（掐断对 dead_b 的引用）", None
 
 def m3_break_clone(d: Path):
     """克隆体 B 改写成独一份 → 跨文件克隆簇必须消失（断言：克隆簇/行号回源）。"""
@@ -65,19 +66,29 @@ def m3_break_clone(d: Path):
         "  return 'unique:$tag:$verdict';\n"
         "}\n",
         encoding="utf-8")
-    return "重写 lib/dup_b.dart（拆掉与 dup_a 的逐字克隆）"
+    return "重写 lib/dup_b.dart（拆掉与 dup_a 的逐字克隆）", None
+
+def m4_labels_misplaced(d: Path):
+    """标注贴到不存在的板块上 → "标注落在正确板块上"必须红。
+    这条盯的是标注与板块的关联，不是标注个数：个数对、位置错才是真事故。"""
+    lbl = d.parent / "rigged_labels.json"
+    lbl.write_text(json.dumps({"repo": "fixture", "labels": {
+        "lib/nowhere": {"text": "错位标注：贴在已不存在的板块上", "by": "mutation", "at": "2026-11-28 00:00"},
+    }}, ensure_ascii=False), encoding="utf-8")
+    return "标注贴到已不存在的板块（lib/nowhere）", {"VL_LABELS": str(lbl)}
 
 MUTATIONS = [
     ("M1 藏孤儿", m1_hide_orphan),
     ("M2 治死链", m2_heal_dead_chain),
     ("M3 拆克隆", m3_break_clone),
+    ("M4 标注错位", m4_labels_misplaced),
 ]
 
 # ---------- 跑法 ----------
 
-def run_self_check(fixture_dir: Path, script: Path, timeout: int = 120):
+def run_self_check(fixture_dir: Path, script: Path, env_extra=None, timeout: int = 120):
     """子进程跑真实脚本（规则 21：在真实运行的副本上验行为，不 import 假装跑过）。"""
-    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", **(env_extra or {}))
     p = subprocess.run([sys.executable, str(script), str(fixture_dir)],
                        capture_output=True, text=True, encoding="utf-8",
                        errors="replace", env=env, timeout=timeout, cwd=str(ROOT))
@@ -88,8 +99,8 @@ def prep_copy(mutate=None):
     tmp = Path(tempfile.mkdtemp(prefix="vibe_teeth_"))
     dest = tmp / "fixture"
     shutil.copytree(FIXTURE, dest)
-    note = mutate(dest) if mutate else ""
-    return tmp, dest, note
+    note, env_extra = mutate(dest) if mutate else ("", None)
+    return tmp, dest, note, env_extra
 
 def indent(out: str, cap: int = 40):
     lines = out.strip().splitlines()
@@ -131,9 +142,9 @@ def main() -> int:
     print("=" * 56)
 
     # ① 绿基线：完好夹具必须绿
-    tmp, dest, _ = prep_copy()
+    tmp, dest, _, env_extra = prep_copy()
     try:
-        code, out = run_self_check(dest, target)
+        code, out = run_self_check(dest, target, env_extra)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if code == 0:
@@ -145,9 +156,9 @@ def main() -> int:
 
     # ② 变异必须红：存活=无牙=阻断；崩溃红不算红
     for name, mutate in MUTATIONS:
-        tmp, dest, note = prep_copy(mutate)
+        tmp, dest, note, env_extra = prep_copy(mutate)
         try:
-            code, out = run_self_check(dest, target)
+            code, out = run_self_check(dest, target, env_extra)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         if code == 0:
@@ -168,10 +179,10 @@ def main() -> int:
     # ③ 看守人哨兵：无牙版对同一个坏夹具必须存活（绿）
     tmp_home = tmp_bad = None
     try:
-        tmp_home, _, _ = prep_copy()
+        tmp_home, _, _, _ = prep_copy()
         rigged = make_rigged(tmp_home, target)
-        tmp_bad, bad_dest, _ = prep_copy(m1_hide_orphan)   # 与②的 M1 同一损坏
-        code, out = run_self_check(bad_dest, rigged)
+        tmp_bad, bad_dest, _, bad_env = prep_copy(m1_hide_orphan)   # 与②的 M1 同一损坏
+        code, out = run_self_check(bad_dest, rigged, bad_env)
         if code == 0:
             print("PASS ③ 看守人哨兵    无牙版对坏夹具仍绿（存活）——②的存活判定咬得住无牙测试")
         else:
@@ -193,7 +204,7 @@ def main() -> int:
         for p in problems:
             print(f"  - {p}")
         return 1
-    print(f"MUTATE-CHECK PASS：3/3 变异全红且红得有名有姓，哨兵存活判定有效"
+    print(f"MUTATE-CHECK PASS：{len(MUTATIONS)}/{len(MUTATIONS)} 变异全红且红得有名有姓，哨兵存活判定有效"
           f"（{dt:.1f} 秒）——测试有牙")
     return 0
 

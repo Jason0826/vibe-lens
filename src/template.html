@@ -30,6 +30,8 @@
   .brow .tr { flex:1; background:#0d1a30; height:12px; border-radius:2px; overflow:hidden; }
   .brow .fl { height:100%; background:linear-gradient(90deg,#164e63,var(--cyan)); width:0; transition:width 1.2s cubic-bezier(.2,.8,.2,1); }
   .brow .ct { width:76px; text-align:right; color:var(--dim); }
+  .blab { font-size:10.5px; color:#c9a86a; margin:-1px 0 6px 2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .blab.miss { color:#46536b; }
   .legend { padding:5px 20px; font-size:11px; color:var(--dim); background:var(--panel); border-top:1px solid var(--line); }
   .legend .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin:0 4px 0 12px; }
   #info { position:fixed; left:14px; bottom:40px; width:430px; max-height:45vh; overflow-y:auto; background:#0b1420e8; backdrop-filter:blur(8px); border:1px solid #22d3ee55;
@@ -64,9 +66,10 @@
     <div id="structs"></div>
     <h2>▍analyzer 眼线（dart analyze 独立举报）</h2>
     <div id="ans"></div>
-    <h2>▍板块体量</h2>
+    <h2>▍板块体量<span id="labcov" style="float:right;letter-spacing:0;color:var(--dim)"></span></h2>
     <div class="bars" id="bars"></div>
     <div class="hint" id="rollup"></div>
+    <div id="labelask"></div>
     <div class="hint">点节点=聚焦看它 · 回主视图的三个出口: 点空白 / 按 Esc / 右下「⤢ 回主视图」按钮</div>
   </div>
 </div>
@@ -101,6 +104,13 @@ if (F.scan_stats) {
 const adj = {}, radj = {};
 G.edges.forEach(e => { (adj[e.source] = adj[e.source]||[]).push(e.target); (radj[e.target] = radj[e.target]||[]).push(e.source); });
 const modLabel = d => d.replace(/^ui\/lib\/(src\/)?/, "").replace(/^lib\//, "") || "/";
+// ---- 板块职责标注：人/agent 写的判断（不是机器推断），扫描只读它 ----
+const LB = {};                       // 板块键 -> {text, by, at}
+(F.modules || []).forEach(m => { if (m.label) LB[m.module] = { text:m.label, by:m.label_by, at:m.label_at }; });
+const LBS = F.labels || { labeled:0, total:0, unlabeled:[], orphan_labels:[], exists:false };
+const cut = (s, n) => s.length > n ? s.slice(0, n) + "…" : s;
+// 图上只放职责的"短名"（冒号/逗号前的第一段），整句留给右栏、信息卡和开工单
+const shortLbl = s => cut(s.split(/[：:，,（(；;]/)[0].trim(), 16);
 
 // ---- 布局：板块拼盘——框由扫描器给定（小目录已收拢），行高自适应 ----
 const pos = {}, parents = {}, mods = {};
@@ -123,7 +133,7 @@ F.clones_human.forEach(c => c.members.forEach(m => cloneFiles.add(m.file)));
 const els = G.nodes.map(n => ({ group:"nodes", selectable:false, data:{ id:n.id, label:n.id.split("/").pop(),
   full:n.id, lines:n.lines, status:n.status, clone:cloneFiles.has(n.id), parent:"M|"+n.module }, position:pos[n.id] }));
 Object.keys(parents).forEach(d => els.push({ group:"nodes", selectable:false,
-  data:{ id:"M|"+d, label:modLabel(d), mod:true } }));
+  data:{ id:"M|"+d, label: modLabel(d) + (LB[d] ? "\n" + shortLbl(LB[d].text) : ""), mod:true, lbl:!!LB[d] } }));
 const cy = cytoscape({ container: document.getElementById("map"),
   elements: els.concat(G.edges.map(e => ({ group:"edges", data:{ source:e.source, target:e.target } }))),
   wheelSensitivity:0.2,
@@ -133,25 +143,28 @@ const cy = cytoscape({ container: document.getElementById("map"),
       "background-opacity":0.95,
       width:(n)=>n.data("mod")?1:Math.max(16,Math.min(34,Math.sqrt(n.data("lines"))*2.3)),
       height:(n)=>n.data("mod")?1:Math.max(16,Math.min(34,Math.sqrt(n.data("lines"))*2.3)),
-      label:(n)=>n.data("label"), "font-size":(n)=>n.data("mod")?12:8.5,
+      label:(n)=>n.data("label"), "font-size":(n)=>n.data("mod")?11.5:8.5,
+      "text-wrap":"wrap", "text-max-width":(n)=>n.data("mod")?210:120,
       "min-zoomed-font-size":9,
-      color:(n)=>n.data("mod")?"#e8b45a":"#9db4d0", "text-valign":(n)=>n.data("mod")?"top":"bottom", "text-margin-y":3,
+      color:(n)=>n.data("mod")?(n.data("lbl")?"#ffd9a3":"#8d7b57"):"#9db4d0", "text-valign":(n)=>n.data("mod")?"top":"bottom", "text-margin-y":3,
       "border-width":(n)=>n.data("mod")?1.2:(n.data("clone")?2.5:(n.data("status")==="entry"?1.5:0.8)),
       "border-color":(n)=>n.data("clone")?"#f59e0b":"#22d3ee55",
       "underlay-color":(n)=>n.data("clone")?"#f59e0b":"transparent",
       "underlay-opacity":(n)=>n.data("clone")?0.3:0,
-      "underlay-padding":(n)=>n.data("clone")?7:0,
+      "underlay-padding":(n)=>n.data("clone")?4:0,
       "border-style":(n)=>n.data("mod")?"dashed":"solid",
+      "text-background-color":"#05080f", "text-background-opacity":(n)=>n.data("mod")?0.85:0,
+      "text-background-padding":(n)=>n.data("mod")?2:0,
       "shape":(n)=>n.data("mod")?"round-rectangle":"ellipse", "padding-relative":0.3 } },
     { selector:"edge", style:{ width:1.7, "line-color":"rgba(56,189,248,0.45)", "curve-style":"bezier",
       "target-arrow-shape":"vee", "target-arrow-color":"rgba(56,189,248,0.7)", "arrow-scale":0.8 } },
-    { selector:".dimmed", style:{ opacity:0.12 } },
-    { selector:"node.focusN", style:{ "border-width":2.5, "border-color":"#ffe9b0", "background-color":"#f59e0b",
-      "underlay-color":"#f59e0b", "underlay-opacity":0.4, "underlay-padding":12, "z-index":99 } },
+    { selector:".dimmed", style:{ opacity:0.12, "underlay-opacity":0, "text-opacity":0.25 } },
+    { selector:"node.focusN", style:{ "border-width":3.5, "border-color":"#ffe9b0", "border-style":"solid",
+      "underlay-opacity":0, "z-index":99, "font-size":12, "color":"#fff3d6" } },
     { selector:"edge.focusE", style:{ "line-color":"#f59e0b", "target-arrow-color":"#f59e0b", width:2.5,
       "underlay-color":"#f59e0b", "underlay-opacity":0.25, "underlay-padding":5, "z-index":98 } },
   ],
-  layout:{ name:"preset", fit:{padding:50}, animate:true, animationDuration:700 } });
+  layout:{ name:"preset", fit:true, padding:70, animate:false } });
 
 let pulseOn = false;
 setInterval(()=>{ pulseOn=!pulseOn;
@@ -200,6 +213,21 @@ function kickoffBrief(){
   } else {
     L.push("死码候选：无。");
   }
+  // 板块职责：开工前最该先知道的一段——这块代码是干嘛的、谁说的
+  const labeled = (F.modules || []).filter(m => m.label);
+  const unLab2 = LBS.unlabeled || [];
+  L.push(labeled.length
+    ? `板块职责（${LBS.labeled}/${LBS.total} 已标注，标注人/时间见 findings.json；这是人/agent 的判断，不是机器推断）：`
+    : `板块职责：${LBS.total} 个板块一个都没标注——先让 agent 读一遍写标注，开工才有"这块是干嘛的"当前提：`);
+  labeled.slice(0, 10).forEach(m => L.push(`  · ${m.module} —— ${m.label}`));
+  if (labeled.length > 10) L.push(`  （另有 ${labeled.length - 10} 个已标注板块未列）`);
+  if (unLab2.length) {
+    L.push(`  未标注 ${unLab2.length} 个：${unLab2.slice(0, 8).join("、")}${unLab2.length > 8 ? " 等" : ""}`);
+    L.push(`  写标注（只写 vibe-lens 自己的库，目标仓只读）：python src/vibe_lens.py --repo <仓库> --set-label "板块=一句话职责"（可重复）`);
+  }
+  if ((LBS.orphan_labels || []).length) {
+    L.push(`  ⚠ ${LBS.orphan_labels.length} 条陈旧标注指向已不存在的板块：${LBS.orphan_labels.slice(0, 5).join("、")}——板块搬过家，标注要跟着改。`);
+  }
   const st = F.structure || {cycles_file: [], cycles_module: []};
   const nc = st.cycles_file.length + st.cycles_module.length;
   if (nc) {
@@ -232,10 +260,10 @@ function agentForNode(d, cloneInfo){
   if (d.status === "dead") return AG(`项目里 ${d.full} 只被已经死掉的代码引用（传递死码）。请顺着引用链确认后把这条死链一并删除；若它其实是入口（反射/字符串路由），告诉我并做标注。`);
   if (d.status === "testonly") return AG(`项目里 ${d.full} 只有测试文件引用它（仅测试引用，黄色候选）。请确认生产代码是否本该用到它：是就接上调用并补一条回归；不是就把它和它的测试一起退役。`);
   if (cloneInfo) return AG(`${d.full} 处于克隆现场（${cloneInfo}）。请查看右栏对应威胁，把重复逻辑抽成公共件后让双方调用。`);
-  return AG(`请用一句话说明 ${d.full} 的职责（回答将标注到项目地图上）；如果它放错了板块，也请指出该挪去哪。`);
+  return AG(`请用一句话说明 ${d.full} 的职责；如果它放错了板块，也请指出该挪去哪。板块级职责请用 --set-label 写进标注库（地图才会记得）。`);
 }
 function clearFocus(){ cy.elements().removeClass("dimmed focusN focusE"); infoBox.style.display = "none";
-  cy.animate({ fit:{ eles: cy.elements(), padding: 50 } }, { duration: 400 }); }
+  cy.fit(cy.elements(), 50); }
 document.addEventListener("keydown", e => { if (e.key === "Escape") clearFocus(); });
 cy.on("tap", e => { if (e.target === cy) clearFocus(); });
 
@@ -243,13 +271,18 @@ cy.on("tap", "node", e => {
   const n = e.target;
   if (n.data("mod")) { // 板块：亮它的孩子们
     const kids = n.children();
+    const raw = n.id().slice(2);
+    const lb = LB[raw];
     cy.elements().addClass("dimmed"); kids.removeClass("dimmed"); n.removeClass("dimmed");
     const list = kids.map(k => k.id()).join(", ");
-    showInfo(`<h3>板块 ${n.data("label")}</h3>
+    showInfo(`<h3>板块 ${modLabel(raw)}</h3>
       <div class="row">${kids.length} 个文件 · 上游入口有 ${kids.filter(k=>k.connectedEdges().length).length} 个有连线</div>
+      ${lb ? `<div class="row" style="color:#ffd9a3">职责：${lb.text}</div>
+              <div class="dim2">标注人 ${lb.by} · ${lb.at}（人/agent 的判断，不是机器推断；改它用 --set-label）</div>`
+            : `<div class="hint">这块还没标注职责——地图只画得出"谁连谁"，答不了"是干嘛的"</div>`}
       <div class="dim2">${list}</div>
-      <div class="hint">图答不了"是干嘛的"——把问题递给你的 agent，他的回答就是地图的标注</div>
-      ${AG(`请用一句话概括板块 ${n.data("label")} 的职责（将标注到项目地图）；并检查这 ${kids.length} 个文件里有没有放错板块的，指出该挪去哪。`)}`);
+      ${lb ? AG(`板块 ${raw} 当前标注为「${lb.text}」。请判断这个描述是否还准确、有没有文件放错板块；要改就用 --set-label 覆盖这条标注。`)
+            : AG(`请用一句话概括板块 ${raw} 的职责，并用命令行写进标注：python src/vibe_lens.py --repo <仓库> --set-label "${raw}=职责一句话"；同时指出这 ${kids.length} 个文件里有没有放错板块的。`)}`);
     return;
   }
   // 普通文件：聚焦它和邻居
@@ -288,10 +321,12 @@ document.querySelectorAll(".cluster").forEach(el => el.addEventListener("click",
     <div class="dim2">${el.dataset.ranges}</div>
     <div class="hint">动不动手、怎么合，归你和 agent——本图只指认现场</div>
     ${AG(el.dataset.prompt)}`);
-  cy.animate({ fit:{ eles: sel, padding: 160 } }, { duration: 600 });
+  cy.fit(sel, 160);
 }));
 // ---- 交互自检钩子：URL 带 #selftest 时自动点第一个威胁（供无头截图验交互）----
-if (location.hash === "#selftest") setTimeout(()=>{ const el = document.querySelector(".cluster"); if (el) el.click(); }, 400);
+if (location.hash === "#selftest") setTimeout(()=>{
+  const el = document.querySelector(".cluster"); if (el) el.click();
+}, 400);
 // ---- 死码与黄色候选清单：克隆之外的第二份名单 ----
 const deadItems = [
   ...F.orphans.map(f => ({file:f, type:"零引用孤儿", ref:"任何文件都没引用它"})),
@@ -307,7 +342,7 @@ document.querySelectorAll("#deads .cluster").forEach(el => el.addEventListener("
   if (!n || !n.length) return;
   cy.elements().addClass("dimmed"); n.removeClass("dimmed").addClass("focusN");
   showInfo(`<h3>${el.dataset.f}</h3><div class="row">${STATUS_CN[n.data("status")]} · ${n.data("lines")} 行</div>${agentForNode(n.data(), null)}`);
-  cy.animate({ fit:{ eles:n, padding:200 } }, { duration:600 });
+  cy.fit(n, 200);
 }));
 
 // ---- 结构异常：import 环（文件级/板块级）——环在扩展时最容易越缠越大 ----
@@ -324,13 +359,13 @@ document.querySelectorAll("#structs .cluster").forEach(el => el.addEventListener
   if (s.files) {
     const sel = cy.nodes().filter(n => s.files.includes(n.id()) && !n.data("mod"));
     cy.elements().addClass("dimmed"); sel.removeClass("dimmed").addClass("focusN");
-    cy.animate({ fit:{ eles: sel, padding: 160 } }, { duration: 600 });
+    cy.fit(sel, 160);
     showInfo(`<h3>import 环现场</h3><div class="dim2">${s.files.join(" ↔ ")}</div>${AG(`项目里 ${s.files.join(" 与 ")} 形成 import 环（互相可达）。请判断该用回调/接口倒置把环断开（指明谁该依赖谁），还是两者本是一体该合并；告诉我理由和你要动的位置。`)}`);
   } else {
     const [a, b] = s.mod;
     const sel = cy.nodes().filter(n => [a, b].includes(n.data("mod")));
     cy.elements().addClass("dimmed"); sel.removeClass("dimmed");
-    cy.animate({ fit:{ eles: sel, padding: 120 } }, { duration: 600 });
+    cy.fit(sel, 120);
     showInfo(`<h3>板块环现场</h3><div class="row">${modLabel(a)} 与 ${modLabel(b)} 互相引用</div>${AG(`板块 ${a} 与板块 ${b} 互相 import（板块级环）。请判断：该用回调/接口倒置断开（说明谁在上谁在下），还是这两块本是一体该合并；给出理由。`)}`);
   }
 }));
@@ -351,19 +386,38 @@ if (!F.analyzer_ran) {
     if (!n || !n.length) return;
     cy.elements().addClass("dimmed"); n.removeClass("dimmed").addClass("focusN");
     showInfo(`<h3>${el.dataset.f}</h3><div class="row">dart analyze 独立眼线 · ${el.textContent.trim().slice(0,120)}</div>${AG(`项目里 ${el.dataset.f} 被 dart analyze 标了 ${el.querySelector("b").textContent.slice(3)}。请核实它是否真的无用：是就删除；是反射/动态入口就告诉我并做标注。`)}`);
-    cy.animate({ fit:{ eles:n, padding:200 } }, { duration:600 });
+    cy.fit(n, 200);
   }));
 }
 
-// ---- 板块体量 ----
+// ---- 板块体量 + 板块职责（谁大、谁管什么）----
 const groups = {}; G.nodes.forEach(n=>{ const g=n.module;
   groups[g]=groups[g]||{c:0,l:0}; groups[g].c++; groups[g].l+=n.lines; });
 const maxL = Math.max(...Object.values(groups).map(g=>g.l));
 document.getElementById("bars").innerHTML = Object.entries(groups).sort((a,b)=>b[1].l-a[1].l).map(([g,v])=>
-  `<div class="brow"><span class="nm" title="${g}">${modLabel(g)}</span><span class="tr"><span class="fl" data-w="${v.l/maxL*100}"></span></span><span class="ct">${v.c}·${v.l}行</span></div>`).join("");
+  `<div class="brow"><span class="nm" title="${g}">${modLabel(g)}</span><span class="tr"><span class="fl" data-w="${v.l/maxL*100}"></span></span><span class="ct">${v.c}·${v.l}行</span></div>
+   <div class="blab${LB[g]?"":" miss"}">${LB[g] ? cut(LB[g].text, 34) : "未标注职责"}</div>`).join("");
 requestAnimationFrame(()=>document.querySelectorAll(".fl").forEach(f=>f.style.width=f.dataset.w+"%"));
 if (F.modules_merged) document.getElementById("rollup").textContent =
   `另有 ${F.modules_merged} 个 ≤2 文件的小目录并入了父级板块（收拢可见）`;
+
+// ---- 标注覆盖：还缺哪些板块的"各管什么"，一句话递给 agent ----
+document.getElementById("labcov").textContent = LBS.exists
+  ? `职责已标注 ${LBS.labeled}/${LBS.total}` : "职责未标注";
+const unLab = LBS.unlabeled || [];
+if (unLab.length) {
+  const shown = unLab.slice(0, 8);
+  const cmd = shown.map(m => `--set-label "${m}=一句话职责"`).join(" ");
+  document.getElementById("labelask").innerHTML =
+    `<div class="hint" style="color:#d8a834">${unLab.length} 个板块还没写"各管什么"——地图知道谁连谁，但没人说它是干嘛的。</div>`
+    + AG(`请读一遍这些板块的代码，逐块给出一句话职责，一次性写成标注（目标仓只读，标注只写 vibe-lens 自己的库）：
+python src/vibe_lens.py --repo <仓库> ${cmd}
+待标注板块：${shown.join("、")}${unLab.length > 8 ? `（另有 ${unLab.length - 8} 个）` : ""}`);
+}
+if ((LBS.orphan_labels || []).length) {
+  document.getElementById("labelask").innerHTML +=
+    `<div class="hint" style="color:#ef4444">⚠ ${LBS.orphan_labels.length} 条陈旧标注指向已不存在的板块（${LBS.orphan_labels.slice(0,3).join("、")}）——板块搬过家或被合并，标注要跟着改。</div>`;
+}
 </script>
 </body>
 </html>

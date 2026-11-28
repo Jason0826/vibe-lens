@@ -1,0 +1,66 @@
+{
+ "repo": "koi",
+ "labels": {
+  "ui/lib/src/core": {
+   "text": "引擎与数据源适配层：catvod/tvbox 解析、夸克网盘、订阅安装、CSP 执行",
+   "by": "agent:lead(2026-11-28)",
+   "at": "2026-11-28 23:32"
+  },
+  "ui/lib/src/pages": {
+   "text": "全部页面容器（首页/详情/播放/搜索/设置/诊断/站点/插件列表）",
+   "by": "agent:lead(2026-11-28)",
+   "at": "2026-11-28 23:32"
+  },
+  "ui/lib/src/core/plugins": {
+   "text": "插件机制：清单校验、安装、加载、导入旧格式插件",
+   "by": "agent:lead(2026-11-28)",
+   "at": "2026-11-28 23:32"
+  },
+  "ui/lib/src": {
+   "text": "应用骨架与跨端客户端：app_shell/app_controller、koi_client 通信、缓存与图片",
+   "by": "agent:lead(2026-11-28)",
+   "at": "2026-11-28 23:32"
+  },
+  "ui/lib/src/ui": {
+   "text": "可复用界面件：插件卡片、插件页面容器、错误文案、站点状态视图",
+   "by": "agent:lead(2026-11-28)",
+   "at": "2026-11-28 23:32"
+  },
+  "ui/lib/src/core/host": {
+   "text": "本地宿主进程（Java）的启动、状态检查与容器供给",
+   "by": "agent:lead(2026-11-28)",
+   "at": "2026-11-28 23:32"
+  },
+  "ui/lib/src/playback": {
+   "text": "播放控制与播放器设置：选源切换、mpv 参数与磁盘缓存",
+   "by": "agent:lead(2026-11-28)",
+   "at": "2026-11-28 23:32"
+  },
+  "ui/lib/src/core/runtimes": {
+   "text": "源运行时：规则引擎、直播源、Emby 源与规则源存储",
+   "by": "agent:lead(2026-11-28)",
+   "at": "2026-11-28 23:32"
+  },
+  "ui/lib/src/engine": {
+   "text": "引擎进程监管：命令下发、新鲜度判定、进程守护重启",
+   "by": "agent:lead(2026-11-28)",
+   "at": "2026-11-28 23:32"
+  },
+  "ui/lib/src/library": {
+   "text": "本地库：播放历史、站点偏好与排序",
+   "by": "agent:lead(2026-11-28)",
+   "at": "2026-11-28 23:32"
+  },
+  "ui/lib/contract/generated": {
+   "text": "契约生成物：路由与类型的唯一真相（自动生成，别手改）",
+   "by": "agent:lead(2026-11-28)",
+   "at": "2026-11-28 23:32"
+  },
+  "ui/lib": {
+   "text": "应用入口 main.dart",
+   "by": "agent:lead(2026-11-28)",
+   "at": "2026-11-28 23:32"
+  }
+ },
+ "updated": "2026-11-28 23:32"
+}

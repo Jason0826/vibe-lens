@@ -9,9 +9,10 @@
 
 > 机器可读的四件事，值必须是真的（下方数字均为 2026-11-28 实测）。
 
-- quick-test: `python test/self_check.py` —— **0.26 秒，9 项断言**（2026-11-28 实测）：夹具死文件四态 + 跨文件克隆 + **克隆行号回源验证** + **传递死码链回归**（dead_a→dead_b）+ **出厂语法门**（产品沙盘 JS 必须 node --check 通过）+ **只读边界回归**（产物目录落进目标仓即拒绝）。它的牙齿由 `test/mutate_check.py` 常驻看守（三变异全红 + 无牙哨兵，约 1.6 秒）；页面交互另有 `#selftest` 钩子供无头截图点按钮验证（渲染+交互双验是 faces 出厂工序）。
-- merge-gate: `python -m compileall src test` + `python test/self_check.py` + `python test/mutate_check.py`（**测试的牙齿**：三变异必须全红，存活=无牙=阻断）+ 真仓回归 `python src/vibe_lens.py --repo ..\koi`（**合计约 23 秒**，2026-11-28 实测 22.9s 含牙齿检查；期望 **73 文件 / 1 孤儿 / 5 人工克隆簇**——2026-11-28 23:19 实测，孤儿是 koi 会话在建的 plugin_import.dart（未接线，属实时状态）；koi 在活跃开发，基线会漂：变了就更新这句并说明原因，规则 49）。
+- quick-test: `python test/self_check.py` —— **0.40 秒，14 项断言**（2026-11-28 实测）：夹具死文件四态 + 跨文件克隆 + **克隆行号回源验证** + **传递死码链回归**（dead_a→dead_b）+ **出厂语法门**（产品沙盘 JS 必须 node --check 通过）+ **只读边界回归**（产物目录落进目标仓即拒绝）+ **语义标注 5 项**（标注落在正确板块上而非只数个数 / 覆盖数与未标注清单 / 陈旧标注被点名 / 写标注不碰目标仓 / 坏 JSON 必须抛而不是当成没标注）。它的牙齿由 `test/mutate_check.py` 常驻看守（**四变异**全红 + 无牙哨兵，约 2.5 秒）；页面交互另有 `#selftest` 钩子供无头截图点按钮验证（渲染+交互双验是 faces 出厂工序）。
+- merge-gate: `python -m compileall src test` + `python test/self_check.py` + `python test/mutate_check.py`（**测试的牙齿**：四变异必须全红，存活=无牙=阻断）+ 真仓回归 `python src/vibe_lens.py --repo ..\koi`（**合计约 10 秒**，2026-11-28 实测 9.0s 含牙齿检查；期望 **73 文件 / 0 孤儿 / 5 人工克隆簇 / 12 板块（职责标注 12/12）**——2026-11-28 23:42 实测，孤儿归零是因为 koi 会话已把 plugin_import.dart 接线（上一版基线记的 1 孤儿属当时的实时状态）；koi 在活跃开发，基线会漂：变了就更新这句并说明原因，规则 49）。
 - high-risk: `src/vibe_lens.py`（判据本身：图算法、克隆算法、行号语义——改它就是改尺子，必须先跑变异验证）· `testdata/fixture/`（夹具 = 尺子上的刻度，改夹具必须同步改 `test/self_check.py` 期望值）· `src/template.html`（**唯一产品脸**，B2 HUD 已升格；改它必须无头截图双验：正常渲染 + `#selftest` 交互各一张，亮部够亮、无红色错误横幅才算过）· `src/faces/`（候选实验室——候选脸在实验室随便改，**出厂换防**时同样过双验）。
+- 标注库: `labels/<仓库名>.json`（人/agent 写的板块职责，**故意可写**——这是产品的写入面；键是仓内相对目录，换机器不丢）。它不是产物也不进 `out/`：删了就丢知识，改它用 `--set-label` 而不是手改 json（手改可以，但要带 `text`/`by`/`at` 三字段，否则 `load_labels` 会抛）。
 - do-not-edit: `out/`（产物，随时可再生成，不进 git）· `__pycache__/`。
 
 ## 写测试的红先于绿（本仓库工序，模板 47 的落地）
@@ -19,7 +20,7 @@
 > 2026-11-28 用户之问："我们自己写测试，会不会故意让测试通过？"——同一只手写实现和测试，全绿不是证据。两条硬规矩：
 
 1. **新测试先被看见红一次，才算落地**：对缺失的实现先写测试（贴出真实 FAIL），或对已有实现当场变异一次让它红。贴不出 FAIL 输出的测试不许合入。
-2. **判据核心的牙齿常驻看守**：`test/mutate_check.py` 进 merge-gate——夹具三变异必须全红（存活 = 无牙 = 阻断），且红得有名有姓（有 `SELF-CHECK FAIL` 行；崩溃红不算）。它同时用无牙哨兵自证"存活判定咬得住无牙测试"。
+2. **判据核心的牙齿常驻看守**：`test/mutate_check.py` 进 merge-gate——夹具四变异必须全红（存活 = 无牙 = 阻断），且红得有名有姓（有 `SELF-CHECK FAIL` 行；崩溃红不算）。它同时用无牙哨兵自证"存活判定咬得住无牙测试"。第四个变异专盯"标注贴错板块"：个数对、位置错也要红。
 
 ## 动手之前
 
@@ -115,6 +116,6 @@
 
 ```
 ① 编码损坏   —— 继承模板问题域，本仓库产物全部 UTF-8；self_check 顺带覆盖（读夹具按 UTF-8）
-② 定义单点   —— 夹具期望值只在 test/self_check.py 一处；克隆阈值 WIN、生成物 GEN_SEGMENT、板块收拢 ROLLUP_LIMIT 只在 src/vibe_lens.py
+② 定义单点   —— 夹具期望值只在 test/self_check.py 一处；克隆阈值 WIN、生成物 GEN_SEGMENT、板块收拢 ROLLUP_LIMIT、标注库目录 LABELS_DIR 只在 src/vibe_lens.py；标注文件格式（labels/text/by/at 四字段）只在 `load_labels`/`set_labels` 里校验，别处不重复实现
 ③ 文档落后   —— README 的"诚实条款/候选池/已承诺"与 findings.json 结构强相关，改扫描输出必须同步改 README
 ```

@@ -7,6 +7,7 @@ vibe-lens 自检（quick-test）：对已知夹具跑扫描器，逐项断言期
 以及传递死码链必须被抓到（dead_a→dead_b，零引用检查的天盲区）。
 """
 import importlib.util
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -76,6 +77,40 @@ except ValueError:
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 check("目标仓内禁止写产物（越界即拒绝）", guard_ok)
+
+# ---- 语义标注（板块"各管什么"）：标注库在 vibe-lens 自己这边，目标仓只读 ----
+# 断言重点不是"有个数字"，而是标注落在正确板块上、陈旧标注被点名、写标注不碰目标仓。
+LBL_TEXT = "夹具主逻辑与入口"
+STALE = "lib/gone"
+lbl_env = os.environ.get("VL_LABELS")
+if lbl_env:
+    # 看守用（mutate_check M4）：外部塞进来的标注库可能是错位的，本检查不许改写它
+    lbl_file = Path(lbl_env)
+else:
+    lbl_file = Path(tempfile.mkdtemp()) / "labels" / "fixture.json"
+    vibe_lens.set_labels(lbl_file, FIXTURE, {f["modules"][0]["module"]: LBL_TEXT}, by="test")
+    vibe_lens.set_labels(lbl_file, FIXTURE, {STALE: "陈旧标注：这个板块已不存在"}, by="test")
+f2 = vibe_lens.scan(FIXTURE, Path(tempfile.mkdtemp()) / "fixture", analyze=False, labels_path=lbl_file)
+by_mod = {m["module"]: m for m in f2["modules"]}
+mod0 = f["modules"][0]["module"]
+check("标注落在正确板块上（不是只数个数）",
+      (by_mod.get(mod0) or {}).get("label") == LBL_TEXT, str(by_mod.get(mod0)))
+check("标注覆盖 1/N + 未标注清单齐全",
+      f2["labels"]["labeled"] == 1 and len(f2["labels"]["unlabeled"]) == len(f2["modules"]) - 1,
+      str(f2["labels"]))
+check("陈旧标注被点名（板块已不存在）", f2["labels"]["orphan_labels"] == [STALE], str(f2["labels"]))
+check("标注写入不碰目标仓（只读边界不因标注松口）",
+      f2["scan_stats"]["read_only_verified"] is True, str(f2["scan_stats"]))
+
+# 缺标注文件 = "没标注"；坏 JSON = "读坏"——两种事不许混（规则 11）
+bad = Path(tempfile.mkdtemp()) / "bad.json"
+bad.write_text("{这不是 json", encoding="utf-8")
+try:
+    vibe_lens.load_labels(bad)
+    bad_ok = False
+except ValueError:
+    bad_ok = True
+check("坏标注文件必须抛错，不当成没标注", bad_ok)
 
 print("=" * 40)
 if failures:

@@ -45,6 +45,52 @@ def find_packages(repo: Path):
 def rel_repo(p: Path, repo: Path):
     return p.relative_to(repo).as_posix()
 
+# ---------- 语义标注：板块"各管什么"（人/agent 的判断，不是机器推断） ----------
+# 存在 vibe-lens 自己这边（labels/<仓库名>.json），目标仓一个字节都不写。
+# 键 = 板块键（仓内相对目录）→ 换机器、换绝对路径都不丢。
+
+LABELS_DIR = Path(__file__).resolve().parent.parent / "labels"
+
+def default_labels_path(repo: Path) -> Path:
+    return LABELS_DIR / f"{repo.name}.json"
+
+def load_labels(path: Path):
+    """标注库。文件不存在 = 没标注（返回 None）；文件读坏 = 抛错。两种事不许混（规则 11）。"""
+    path = Path(path)
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        raise ValueError(f"标注文件不是合法 JSON：{path} -> {e}")
+    labels = data.get("labels")
+    if not isinstance(labels, dict):
+        raise ValueError(f"标注文件缺 labels 对象：{path}")
+    for k, v in labels.items():
+        if not isinstance(v, dict) or not str(v.get("text") or "").strip():
+            raise ValueError(f"标注 {k!r} 缺 text 字段（空标注不算标注）：{path}")
+        if not v.get("by"):
+            raise ValueError(f"标注 {k!r} 没写 by（谁说的这个板块干什么，必须留名）：{path}")
+    return data
+
+def set_labels(path: Path, repo: Path, items, by: str):
+    """写/更新标注（唯一写入点）。items = {板块键: 职责文本}。by 必填：标注要留名。"""
+    if not by:
+        raise ValueError("set_labels 必须给 by（标注要留名，规则 7）")
+    for k, v in items.items():
+        if not str(v or "").strip():
+            raise ValueError(f"板块 {k!r} 的职责文本为空——空标注不算标注")
+    path = Path(path)
+    data = load_labels(path) or {"repo": Path(repo).name, "labels": {}}
+    at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    for k, v in items.items():
+        data["labels"][k] = {"text": v.strip(), "by": by, "at": at}
+    data["repo"] = Path(repo).name
+    data["updated"] = at
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    return data
+
 def fingerprint(repo: Path):
     """只读证据：目标仓 .dart / pubspec.yaml 的 (字节, 修改时间)。
     扫描前后对比一致 = 零写入（边界 6 的机器可证版，规则 10 假设写进代码）。"""
@@ -323,11 +369,16 @@ def scan_package(repo, pkg, pkg_name, analyze):
 
 # ---------- 主入口 ----------
 
-def scan(repo: Path, out_dir: Path, analyze: bool):
+def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None):
     repo = repo.resolve()
     out_dir = Path(out_dir).resolve()
     if out_dir.is_relative_to(repo):
         raise ValueError(f"产物目录不能在被测仓库内部（边界 6：对目标仓零写入）: {out_dir} ⊆ {repo}")
+    labels_path = Path(labels_path).resolve() if labels_path else default_labels_path(repo)
+    if labels_path.is_relative_to(repo):
+        raise ValueError(f"标注库不能落在被测仓库内部（边界 6：标注也是我们的，不往病人家里写）: {labels_path}")
+    label_data = load_labels(labels_path)
+    label_map = label_data["labels"] if label_data else {}
     fp_before = fingerprint(repo)
     packages = [r for r in (scan_package(repo, p, n, analyze) for p, n in find_packages(repo)) if r]
     merged_clones = sorted([c for p in packages for c in p["clones_human"]], key=lambda c: -c["span"])
@@ -350,8 +401,21 @@ def scan(repo: Path, out_dir: Path, analyze: bool):
     mods = {}
     for n in all_nodes:
         e = mods.setdefault(n["module"], [0, 0]); e[0] += 1; e[1] += n["lines"]
-    findings["modules"] = [{"module": k, "files": v[0], "lines": v[1]}
+    findings["modules"] = [{"module": k, "files": v[0], "lines": v[1],
+                            "label": (label_map.get(k) or {}).get("text"),
+                            "label_by": (label_map.get(k) or {}).get("by"),
+                            "label_at": (label_map.get(k) or {}).get("at")}
                            for k, v in sorted(mods.items(), key=lambda kv: (-kv[1][0], kv[0]))]
+    known = {m["module"] for m in findings["modules"]}
+    findings["labels"] = {
+        "path": str(labels_path),
+        "exists": label_data is not None,
+        "labeled": sum(1 for m in findings["modules"] if m["label"]),
+        "total": len(findings["modules"]),
+        "unlabeled": [m["module"] for m in findings["modules"] if not m["label"]],
+        # 陈旧标注 = 标注库指向已不存在的板块（改造/搬家后的漂移信号，必须点名）
+        "orphan_labels": sorted(k for k in label_map if k not in known),
+    }
     findings["modules_merged"] = sum(p["modules_merged"] for p in packages)
     findings["structure"] = {"cycles_file": [c for p in packages for c in p["cycles_file"]],
                              "cycles_module": [c for p in packages for c in p["cycles_module"]]}
@@ -389,18 +453,39 @@ def main():
     ap.add_argument("--repo", required=True, help="目标仓库路径（只读）")
     ap.add_argument("--no-analyze", action="store_true", help="跳过 dart analyze")
     ap.add_argument("--out", default=None, help="产物目录（默认 out/<仓库名>/）")
+    ap.add_argument("--labels", default=None, help="标注库文件（默认 labels/<仓库名>.json）")
+    ap.add_argument("--set-label", action="append", default=[], metavar="板块=职责",
+                    help="写入/更新一条板块职责标注（可重复；只写 vibe-lens 自己的标注库）")
+    ap.add_argument("--label-by", default="cli",
+                    help="标注留名：谁敲的这条命令（写进标注库的 by 字段，默认 cli）")
     args = ap.parse_args()
 
     repo = Path(args.repo)
     if not repo.is_dir():
         sys.exit(f"仓库不存在: {repo}")
+    labels_path = Path(args.labels) if args.labels else default_labels_path(repo.resolve())
+    if args.set_label:
+        items = {}
+        for raw in args.set_label:
+            mod, sep, text = raw.partition("=")
+            if not sep or not mod.strip() or not text.strip():
+                sys.exit(f"--set-label 要写成 「板块=一句话职责」，收到：{raw!r}")
+            items[mod.strip()] = text.strip()
+        written = set_labels(labels_path, repo, items, by=args.label_by)
+        print(f"标注已写入 {labels_path}（共 {len(written['labels'])} 条）")
     out_dir = Path(args.out) if args.out else Path(__file__).resolve().parent.parent / "out" / repo.name
-    f = scan(repo, out_dir, analyze=not args.no_analyze)
+    f = scan(repo, out_dir, analyze=not args.no_analyze, labels_path=labels_path)
 
     t = f["totals"]
     print(f"dart 文件 {t['dart_files']} | main 可达 {t['reachable_from_main']} | 独立脚本 {t['standalone_scripts']}")
     print(f"孤儿(零引用) {t['orphans']} | 传递死码 {t['transitive_dead']} | 仅测试引用 {t['test_only']}")
     print(f"人工克隆簇 {len(f['clones_human'])} | 生成物克隆簇 {f['clones_generated_count']}(不计)")
+    lb = f["labels"]
+    print(f"板块职责标注 {lb['labeled']}/{lb['total']}"
+          + (f"，陈旧标注 {len(lb['orphan_labels'])} 条（板块已不存在）" if lb["orphan_labels"] else "")
+          + (f"，未标注 {len(lb['unlabeled'])} 个" if not lb["exists"] else ""))
+    if not lb["exists"]:
+        print(f"  提示：标注库还没有——{labels_path}；用 --set-label 「板块=职责」写入")
     if f["analyzer_error"]:
         print(f"analyzer: {f['analyzer_error']}")
     else:
