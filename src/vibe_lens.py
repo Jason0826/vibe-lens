@@ -22,6 +22,7 @@ NAME_RE = re.compile(r"^name:\s*([^\s#]+)", re.M)
 SKIP_DIRS = {"build", ".dart_tool", "vendor", "node_modules", ".git", "windows", "linux", "macos", "web"}
 GEN_SEGMENT = "/generated/"          # 路径里带 generated 段的克隆簇单列，不算人工代码
 WIN = 8                              # 至少 8 行有效代码才算克隆
+ROLLUP_LIMIT = 2                     # 板块收拢：≤2 个 dart 文件的目录并入父级（定义单点，规则 6）
 
 # ---------- 文件发现 ----------
 
@@ -77,6 +78,55 @@ def bfs(seeds, edges):
             if nxt not in seen:
                 seen.add(nxt); q.append(nxt)
     return seen
+
+def assign_modules(lib_files, rel):
+    """板块 = 目录；≤ROLLUP_LIMIT 个文件的目录递归并入父级（取舍数报进 findings，规则 18）。
+    板块键用原始目录（全仓唯一）；显示名美化归脸。返回 ({文件posix: 板块}, 收拢文件数)。"""
+    files_of, parent_of = {}, {}
+    for f in lib_files:
+        p = rel(f)
+        d = "/".join(p.split("/")[:-1]) or "/"
+        files_of.setdefault(d, []).append(p)
+        parent_of[d] = "/".join(d.split("/")[:-1]) if "/" in d else None
+    depth = lambda d: 0 if d == "/" else d.count("/") + 1
+    merged = 0
+    for d in sorted(files_of.keys(), key=lambda x: -depth(x)):
+        p = parent_of.get(d)
+        # 只并入真实存在的父板块（有直接文件）；父级只是"路过目录"时不并——
+        # 否则小目录会一路溶进远房祖先（contract/generated 会消失进 ui 大板块）
+        if p is None or p not in files_of or len(files_of[d]) > ROLLUP_LIMIT:
+            continue
+        files_of[p].extend(files_of[d])
+        merged += len(files_of[d])
+        del files_of[d]
+    return {x: d for d, fs in files_of.items() for x in fs}, merged
+
+def find_sccs(edges, rel):
+    """文件级 import 环：Kosaraju 强连通分量，>1 才是环。环在扩展时最容易越缠越大。"""
+    adj, radj, nodes = defaultdict(list), defaultdict(list), set()
+    for a, ts in edges.items():
+        for b in ts:
+            adj[a].append(b); radj[b].append(a); nodes.add(a); nodes.add(b)
+    sys.setrecursionlimit(max(10000, len(nodes) + 100))
+    seen, order = set(), []
+    def dfs(u):
+        seen.add(u)
+        for v in adj[u]:
+            if v not in seen: dfs(v)
+        order.append(u)
+    for u in nodes:
+        if u not in seen: dfs(u)
+    comp = {}
+    def dfsr(u, c):
+        comp[u] = c
+        for v in radj[u]:
+            if v not in comp: dfsr(v, c)
+    c = 0
+    for u in reversed(order):
+        if u not in comp: c += 1; dfsr(u, c)
+    groups = defaultdict(list)
+    for u, k in comp.items(): groups[k].append(u)
+    return [sorted(rel(f) for f in gs) for gs in groups.values() if len(gs) > 1]
 
 # ---------- 克隆检测 ----------
 
@@ -213,12 +263,23 @@ def scan_package(repo, pkg, pkg_name, analyze):
     human = [c for c in clones if not c["all_generated"]]
     generated = [c for c in clones if c["all_generated"]]
 
+    owner, mods_merged = assign_modules(lib_files, rel)
+    mout = defaultdict(set)
+    for a, ts in edges.items():
+        ma = owner.get(rel(a))
+        for b in ts:
+            mb = owner.get(rel(b))
+            if ma and mb and ma != mb:
+                mout[ma].add(mb)
+    cyc_mods = sorted((x, y) for x in mout for y in mout[x]
+                      if x < y and x in mout.get(y, set()))
+
     warnings, err = (None, None)
     if analyze:
         warnings, err = dart_analyze(pkg)
 
     nodes = [{"id": rel(f), "lines": len(f.read_text(encoding="utf-8", errors="replace").splitlines()),
-              "group": rel(f).split("/")[1] if "/" in rel(f) else "lib",
+              "module": owner[rel(f)],
               "status": ("entry" if f == main_file else "orphan" if f in orphans
                          else "dead" if f in transitive_dead else "testonly" if f in test_only else "ok")}
              for f in lib_files]
@@ -237,6 +298,9 @@ def scan_package(repo, pkg, pkg_name, analyze):
         "test_only": [rel(f) for f in test_only],
         "standalone_scripts": [rel(f) for f in standalone],
         "clones_human": human, "clones_generated_count": len(generated),
+        "modules_merged": mods_merged,
+        "cycles_file": find_sccs(edges, rel),
+        "cycles_module": cyc_mods,
         "analyzer_unused": warnings, "analyzer_error": err,
         "graph": {"nodes": nodes, "edges": edges_out},
     }
@@ -262,6 +326,15 @@ def scan(repo: Path, out_dir: Path, analyze: bool):
         "analyzer_ran": analyze,   # 边界规则20：没跑 analyze 时报告必须说"没跑"，不许冒充"无警告"
         "per_package": [{k: p[k] for k in ("name", "root", "totals", "analyzer_error")} for p in packages],
     }
+    all_nodes = [n for p in packages for n in p["graph"]["nodes"]]
+    mods = {}
+    for n in all_nodes:
+        e = mods.setdefault(n["module"], [0, 0]); e[0] += 1; e[1] += n["lines"]
+    findings["modules"] = [{"module": k, "files": v[0], "lines": v[1]}
+                           for k, v in sorted(mods.items(), key=lambda kv: (-kv[1][0], kv[0]))]
+    findings["modules_merged"] = sum(p["modules_merged"] for p in packages)
+    findings["structure"] = {"cycles_file": [c for p in packages for c in p["cycles_file"]],
+                             "cycles_module": [c for p in packages for c in p["cycles_module"]]}
 
     out_dir.mkdir(parents=True, exist_ok=True)
     graph = {"repo": findings["repo"],

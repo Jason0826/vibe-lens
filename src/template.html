@@ -59,10 +59,13 @@
     <div id="clusters"></div>
     <h2>▍死码与黄色候选（点它 → 定位+问题单）</h2>
     <div id="deads"></div>
+    <h2>▍结构异常（import 环——点它定位+问题单）</h2>
+    <div id="structs"></div>
     <h2>▍analyzer 眼线（dart analyze 独立举报）</h2>
     <div id="ans"></div>
     <h2>▍板块体量</h2>
     <div class="bars" id="bars"></div>
+    <div class="hint" id="rollup"></div>
     <div class="hint">点节点=聚焦看它 · 回主视图的三个出口: 点空白 / 按 Esc / 右下「⤢ 回主视图」按钮</div>
   </div>
 </div>
@@ -89,26 +92,30 @@ count(document.getElementById("c4"), F.totals.orphans + F.totals.transitive_dead
 // ---- 层次辅助：谁连谁（信息卡用）----
 const adj = {}, radj = {};
 G.edges.forEach(e => { (adj[e.source] = adj[e.source]||[]).push(e.target); (radj[e.target] = radj[e.target]||[]).push(e.source); });
-const dirOf = id => { const p = id.split("/").slice(0,-1).join("/"); return p.replace(/^ui\/lib\/(src\/)?/, "").replace(/^lib\//, "") || "/"; };
+const modLabel = d => d.replace(/^ui\/lib\/(src\/)?/, "").replace(/^lib\//, "") || "/";
 
-// ---- 布局：板块拼盘——模块 = 框，文件住框里（回答"分几块"）----
+// ---- 布局：板块拼盘——框由扫描器给定（小目录已收拢），行高自适应 ----
 const pos = {}, parents = {}, mods = {};
-G.nodes.forEach(n => { const d = dirOf(n.id); (mods[d] = mods[d]||[]).push(n); parents[d] = true; });
+G.nodes.forEach(n => { const d = n.module; (mods[d] = mods[d]||[]).push(n); parents[d] = true; });
 const keys = Object.keys(mods).sort((a,b) => {
   if (a === "/") return -1; if (b === "/") return 1;
   return mods[b].length - mods[a].length; });
-const MCOLS = 3, MW = 620, MH = 320;
-keys.forEach((k, idx) => {
-  const gx = 130 + (idx % MCOLS) * MW, gy = 150 + Math.floor(idx / MCOLS) * MH;
-  const ns = mods[k].sort((a,b)=>a.id.localeCompare(b.id));
-  ns.forEach((n,i) => { pos[n.id] = { x: gx + (i%2)*250, y: gy + Math.floor(i/2)*56 }; });
+const MCOLS = 3, MW = 620;
+const boxH = {}; keys.forEach(k => boxH[k] = Math.ceil(mods[k].length / 2) * 56 + 44);
+let gy = 150, col = 0, rowH = 0;
+keys.forEach(k => {
+  if (col === MCOLS) { col = 0; gy += rowH + 34; rowH = 0; }
+  const gx = 130 + col * MW;
+  mods[k].sort((a,b)=>a.id.localeCompare(b.id)).forEach((n,i) => {
+    pos[n.id] = { x: gx + (i%2)*250, y: gy + Math.floor(i/2)*56 }; });
+  rowH = Math.max(rowH, boxH[k]); col++;
 });
 const cloneFiles = new Set();
 F.clones_human.forEach(c => c.members.forEach(m => cloneFiles.add(m.file)));
 const els = G.nodes.map(n => ({ group:"nodes", selectable:false, data:{ id:n.id, label:n.id.split("/").pop(),
-  full:n.id, lines:n.lines, status:n.status, clone:cloneFiles.has(n.id), dir:dirOf(n.id), parent:"M|"+dirOf(n.id) }, position:pos[n.id] }));
+  full:n.id, lines:n.lines, status:n.status, clone:cloneFiles.has(n.id), parent:"M|"+n.module }, position:pos[n.id] }));
 Object.keys(parents).forEach(d => els.push({ group:"nodes", selectable:false,
-  data:{ id:"M|"+d, label:d, mod:true } }));
+  data:{ id:"M|"+d, label:modLabel(d), mod:true } }));
 const cy = cytoscape({ container: document.getElementById("map"),
   elements: els.concat(G.edges.map(e => ({ group:"edges", data:{ source:e.source, target:e.target } }))),
   wheelSensitivity:0.2,
@@ -184,6 +191,15 @@ function kickoffBrief(){
     if (deads.length > 8) L.push(`  （另有 ${deads.length - 8} 个未列）`);
   } else {
     L.push("死码候选：无。");
+  }
+  const st = F.structure || {cycles_file: [], cycles_module: []};
+  const nc = st.cycles_file.length + st.cycles_module.length;
+  if (nc) {
+    L.push(`结构异常：${nc} 处 import 环（文件级 ${st.cycles_file.length} / 板块级 ${st.cycles_module.length}）——环会越缠越大，动手前看一眼：`);
+    st.cycles_file.slice(0,5).forEach(g => L.push(`  · 文件环：${g.join(" <-> ")}`));
+    st.cycles_module.slice(0,5).forEach(p => L.push(`  · 板块环：${p[0]} <-> ${p[1]}`));
+  } else {
+    L.push("结构异常：无 import 环。");
   }
   L.push(F.analyzer_ran
     ? `analyzer 独立眼线：${(F.analyzer_unused || []).length ? (F.analyzer_unused.length + " 条 unused 警告（明细 findings.json）") : "无警告"}。`
@@ -280,6 +296,31 @@ document.querySelectorAll("#deads .cluster").forEach(el => el.addEventListener("
   cy.animate({ fit:{ eles:n, padding:200 } }, { duration:600 });
 }));
 
+// ---- 结构异常：import 环（文件级/板块级）——环在扩展时最容易越缠越大 ----
+const S = F.structure || {cycles_file: [], cycles_module: []};
+const structItems = [
+  ...S.cycles_file.map(g => ({title:`文件环 · ${g.length} 个文件互相可达`, detail:g.map(x=>x.split("/").pop()).join(" ↔ "), files:g, mod:null})),
+  ...S.cycles_module.map(p => ({title:`板块环 · ${modLabel(p[0])} ↔ ${modLabel(p[1])}`, detail:`${p[0]} ↔ ${p[1]}`, files:null, mod:p}))
+];
+document.getElementById("structs").innerHTML = structItems.length ? structItems.map((s,i)=>
+  `<div class="cluster" data-i="${i}" style="border-left:3px solid #22d3ee"><b>环 ${String(i+1).padStart(2,"0")} · ${s.title}</b><span class="loc">${s.detail}</span></div>`).join("")
+  : "<div class='hint'>无 ✅</div>";
+document.querySelectorAll("#structs .cluster").forEach(el => el.addEventListener("click", ()=>{
+  const s = structItems[+el.dataset.i];
+  if (s.files) {
+    const sel = cy.nodes().filter(n => s.files.includes(n.id()) && !n.data("mod"));
+    cy.elements().addClass("dimmed"); sel.removeClass("dimmed").addClass("focusN");
+    cy.animate({ fit:{ eles: sel, padding: 160 } }, { duration: 600 });
+    showInfo(`<h3>import 环现场</h3><div class="dim2">${s.files.join(" ↔ ")}</div>${AG(`项目里 ${s.files.join(" 与 ")} 形成 import 环（互相可达）。请判断该用回调/接口倒置把环断开（指明谁该依赖谁），还是两者本是一体该合并；告诉我理由和你要动的位置。`)}`);
+  } else {
+    const [a, b] = s.mod;
+    const sel = cy.nodes().filter(n => [a, b].includes(n.data("mod")));
+    cy.elements().addClass("dimmed"); sel.removeClass("dimmed");
+    cy.animate({ fit:{ eles: sel, padding: 120 } }, { duration: 600 });
+    showInfo(`<h3>板块环现场</h3><div class="row">${modLabel(a)} 与 ${modLabel(b)} 互相引用</div>${AG(`板块 ${a} 与板块 ${b} 互相 import（板块级环）。请判断：该用回调/接口倒置断开（说明谁在上谁在下），还是这两块本是一体该合并；给出理由。`)}`);
+  }
+}));
+
 // ---- analyzer 眼线：dart analyze 的独立举报（与图判据互不替代）----
 const anBox = document.getElementById("ans");
 if (!F.analyzer_ran) {
@@ -301,12 +342,14 @@ if (!F.analyzer_ran) {
 }
 
 // ---- 板块体量 ----
-const groups = {}; G.nodes.forEach(n=>{ const g=dirOf(n.id);
+const groups = {}; G.nodes.forEach(n=>{ const g=n.module;
   groups[g]=groups[g]||{c:0,l:0}; groups[g].c++; groups[g].l+=n.lines; });
 const maxL = Math.max(...Object.values(groups).map(g=>g.l));
 document.getElementById("bars").innerHTML = Object.entries(groups).sort((a,b)=>b[1].l-a[1].l).map(([g,v])=>
-  `<div class="brow"><span class="nm">${g}</span><span class="tr"><span class="fl" data-w="${v.l/maxL*100}"></span></span><span class="ct">${v.c}·${v.l}行</span></div>`).join("");
+  `<div class="brow"><span class="nm" title="${g}">${modLabel(g)}</span><span class="tr"><span class="fl" data-w="${v.l/maxL*100}"></span></span><span class="ct">${v.c}·${v.l}行</span></div>`).join("");
 requestAnimationFrame(()=>document.querySelectorAll(".fl").forEach(f=>f.style.width=f.dataset.w+"%"));
+if (F.modules_merged) document.getElementById("rollup").textContent =
+  `另有 ${F.modules_merged} 个 ≤2 文件的小目录并入了父级板块（收拢可见）`;
 </script>
 </body>
 </html>
