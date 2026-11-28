@@ -1,6 +1,7 @@
 # AGENTS.md — vibe-lens
 
 > 本文件是本仓库的 steering file：任何 agent 在这个仓库工作时先读它。
+> 产品方向（北极星）在 [README.md](README.md) §北极星——一句话：**人机共读同一张图，项目不再黑盒**；动手前先看它定方向，别把力气花在反方向的功能上。
 > 内容来自跨项目模板（soulbridge 仓库 `docs/steering-project-principles.md`），编号与模板逐条一致；
 > **模板改了，这份要同步改**——现在没有自动比对，是已知缺口。
 
@@ -108,5 +109,5 @@
 ```
 ① 编码损坏   —— 继承模板问题域，本仓库产物全部 UTF-8；self_check 顺带覆盖（读夹具按 UTF-8）
 ② 定义单点   —— 夹具期望值只在 test/self_check.py 一处；克隆阈值 WIN、GEN_SEGMENT 只在 src/vibe_lens.py
-③ 文档落后   —— README 的"诚实条款/ROADMAP"与 findings.json 结构强相关，改扫描输出必须同步改 README
+③ 文档落后   —— README 的"诚实条款/候选池/已承诺"与 findings.json 结构强相关，改扫描输出必须同步改 README
 ```
