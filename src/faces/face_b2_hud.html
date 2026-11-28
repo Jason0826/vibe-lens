@@ -185,21 +185,24 @@ document.getElementById("clusters").innerHTML = F.clones_human.map((c,i)=>{
     byFile[k] = byFile[k] || [Infinity, 0];
     byFile[k][0] = Math.min(byFile[k][0], m.start); byFile[k][1] = Math.max(byFile[k][1], m.end); });
   const lines = Object.entries(byFile).map(([k,[a,b]]) => `${k.split("/").slice(-2).join("/")}:${a}–${b}`).join("　");
-  return `<div class="cluster" data-k="${Object.keys(byFile).join("|")}"><b>威胁 ${String(i+1).padStart(2,"0")} · ${c.span} 行克隆 · ${c.cross_file?"跨文件":"同文件"}</b>
+  const ranges = Object.entries(byFile).map(([k,[a,b]]) => `${k}:${a}–${b}`).join("、");
+  const prompt = `项目里 ${Object.keys(byFile).join(" 与 ")} 存在 ${c.span} 行逐字相同的代码。请把这段重复逻辑抽成一个公共函数（放在双方都合理的板块里），所有调用方改为调用它，行为保持完全不变；改完跑一遍现有测试确认没变坏。`;
+  return `<div class="cluster" data-k="${Object.keys(byFile).join("|")}" data-ranges="${ranges}" data-prompt="${prompt}"><b>威胁 ${String(i+1).padStart(2,"0")} · ${c.span} 行克隆 · ${c.cross_file?"跨文件":"同文件"}</b>
     <span class="loc">${lines}</span></div>`; }).join("");
 document.querySelectorAll(".cluster").forEach(el => el.addEventListener("click", ()=>{
   const files = el.dataset.k.split("|");
   const sel = cy.nodes().filter(n => files.includes(n.id()) && !n.data("mod"));
   cy.elements().addClass("dimmed");
   sel.removeClass("dimmed").addClass("focusN");
-  const ranges = Object.entries(byFile).map(([k,[a,b]]) => `${k}:${a}–${b}`).join("、");
   showInfo(`<h3>克隆现场</h3>
     <div class="row">${files.length>1?"跨文件重复——两边长得一模一样":"同一文件里抄了自己多遍"}</div>
-    <div class="dim2">${ranges}</div>
+    <div class="dim2">${el.dataset.ranges}</div>
     <div class="hint">动不动手、怎么合，归你和 agent——本图只指认现场</div>
-    ${AG(`项目里 ${Object.keys(byFile).join(" 与 ")} 存在 ${c.span} 行逐字相同的代码。请把这段重复逻辑抽成一个公共函数（放在双方都合理的板块里），所有调用方改为调用它，行为保持完全不变；改完跑一遍现有测试确认没变坏。`)}`);
+    ${AG(el.dataset.prompt)}`);
   cy.animate({ fit:{ eles: sel, padding: 160 } }, { duration: 600 });
 }));
+// ---- 交互自检钩子：URL 带 #selftest 时自动点第一个威胁（供无头截图验交互）----
+if (location.hash === "#selftest") setTimeout(()=>{ const el = document.querySelector(".cluster"); if (el) el.click(); }, 400);
 // ---- 死码清单：克隆之外的第二份名单 ----
 const deadItems = [
   ...F.orphans.map(f => ({file:f, type:"零引用孤儿", ref:"任何文件都没引用它"})),
