@@ -61,6 +61,22 @@ check(f"克隆行号全部可回源验证（{checked} 处）", line_truth and ch
 
 check("出厂语法门（产品沙盘 JS 可编译）", f.get("_gate") == [], str(f.get("_gate")))
 
+# 只读边界（边界 6 / 规则 10）：产物目录落在目标仓内必须被拒——
+# 体检仪不咬病人；把它变成机器判据，不靠"我记得只读"的自觉。
+import shutil
+tmp = Path(tempfile.mkdtemp())
+shutil.copytree(FIXTURE, tmp / "fixture")
+inside = (tmp / "fixture") / "_out_guard"
+try:
+    vibe_lens.scan(tmp / "fixture", inside, analyze=False)
+    guard_ok = False
+    print("      scan 没有拒绝目标仓内的产物目录（会往病人身上写东西）")
+except ValueError:
+    guard_ok = True
+finally:
+    shutil.rmtree(tmp, ignore_errors=True)
+check("目标仓内禁止写产物（越界即拒绝）", guard_ok)
+
 print("=" * 40)
 if failures:
     print(f"SELF-CHECK FAIL：{len(failures)} 项不过 -> {failures}")

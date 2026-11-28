@@ -47,6 +47,7 @@
   <span class="stat">可达<b id="c2" class="ok">0</b></span>
   <span class="stat">克隆簇<b id="c3" class="warn">0</b></span>
   <span class="stat">死码<b id="c4" class="warn">0</b></span>
+  <span class="stat" id="audit" style="color:var(--dim);font-size:11px"></span>
   <button id="kickoffBtn" onclick="openKickoff()">📋 项目开工单</button>
   <span class="stamp" id="stamp"></span>
 </div>
@@ -88,6 +89,13 @@ count(document.getElementById("c1"), F.totals.dart_files);
 count(document.getElementById("c2"), F.totals.reachable_from_main);
 count(document.getElementById("c3"), F.clones_human.length);
 count(document.getElementById("c4"), F.totals.orphans + F.totals.transitive_dead);
+// ---- 只读审计：把"对目标仓零写入"变成每次可见的数字（边界 6）----
+if (F.scan_stats) {
+  const SS = F.scan_stats;
+  document.getElementById("audit").innerHTML = SS.read_only_verified
+    ? `只读审计：读 ${SS.files_fingerprinted} 文件 · <span style="color:var(--green)">写目标仓 0 字节 ✓</span>`
+    : `<span style="color:#ef4444">⚠ 目标仓被改动 ${SS.target_writes} 处（不该发生，见 findings.json）</span>`;
+}
 
 // ---- 层次辅助：谁连谁（信息卡用）----
 const adj = {}, radj = {};
@@ -205,6 +213,12 @@ function kickoffBrief(){
     ? `analyzer 独立眼线：${(F.analyzer_unused || []).length ? (F.analyzer_unused.length + " 条 unused 警告（明细 findings.json）") : "无警告"}。`
     : "analyzer 独立眼线：未跑（--no-analyze），不代表无警告。");
   L.push("明细数据：本页同目录 findings.json（全部数字与区间）/ graph.json（点线原始数据）。");
+  if (F.scan_stats) {
+    const ss = F.scan_stats;
+    L.push(ss.read_only_verified
+      ? `只读审计：扫描前后目标仓 ${ss.files_fingerprinted} 个文件（.dart/pubspec）的字节与修改时间完全一致——写目标仓 0 字节。`
+      : `⚠ 只读审计异常：目标仓被改动 ${ss.target_writes} 处（${ss.changed_files.slice(0, 5).join("、")}）——动手前先查是什么改了它。`);
+  }
   return L.join("\n");
 }
 function openKickoff(){

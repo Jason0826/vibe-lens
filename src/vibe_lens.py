@@ -10,7 +10,7 @@ vibe-lens — vibe coder 的代码体检仪：死代码候选 + 克隆簇 + 全�
 
 v0.1 支持 Dart/Flutter 包（pubspec.yaml + lib/）；Java/TS 在路上（ROADMAP）。
 """
-import argparse, hashlib, json, re, subprocess, sys, datetime
+import argparse, hashlib, json, os, re, subprocess, sys, datetime
 from pathlib import Path
 from collections import defaultdict, deque
 
@@ -44,6 +44,22 @@ def find_packages(repo: Path):
 
 def rel_repo(p: Path, repo: Path):
     return p.relative_to(repo).as_posix()
+
+def fingerprint(repo: Path):
+    """只读证据：目标仓 .dart / pubspec.yaml 的 (字节, 修改时间)。
+    扫描前后对比一致 = 零写入（边界 6 的机器可证版，规则 10 假设写进代码）。"""
+    out = {}
+    for root, dirs, files in os.walk(repo):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        for fn in files:
+            if fn.endswith(".dart") or fn == "pubspec.yaml":
+                p = Path(root) / fn
+                try:
+                    st = p.stat()
+                    out[p.relative_to(repo).as_posix()] = (st.st_size, st.st_mtime_ns)
+                except OSError:
+                    pass
+    return out
 
 # ---------- import 图 ----------
 
@@ -309,6 +325,10 @@ def scan_package(repo, pkg, pkg_name, analyze):
 
 def scan(repo: Path, out_dir: Path, analyze: bool):
     repo = repo.resolve()
+    out_dir = Path(out_dir).resolve()
+    if out_dir.is_relative_to(repo):
+        raise ValueError(f"产物目录不能在被测仓库内部（边界 6：对目标仓零写入）: {out_dir} ⊆ {repo}")
+    fp_before = fingerprint(repo)
     packages = [r for r in (scan_package(repo, p, n, analyze) for p, n in find_packages(repo)) if r]
     merged_clones = sorted([c for p in packages for c in p["clones_human"]], key=lambda c: -c["span"])
     findings = {
@@ -335,6 +355,16 @@ def scan(repo: Path, out_dir: Path, analyze: bool):
     findings["modules_merged"] = sum(p["modules_merged"] for p in packages)
     findings["structure"] = {"cycles_file": [c for p in packages for c in p["cycles_file"]],
                              "cycles_module": [c for p in packages for c in p["cycles_module"]]}
+    fp_after = fingerprint(repo)
+    changed = sorted(k for k in set(fp_before) | set(fp_after)
+                     if fp_before.get(k) != fp_after.get(k))
+    findings["scan_stats"] = {
+        "files_fingerprinted": len(fp_before),
+        "bytes_read_est": sum(v[0] for v in fp_before.values()),
+        "target_writes": len(changed),
+        "changed_files": changed[:20],
+        "read_only_verified": not changed,
+    }
 
     out_dir.mkdir(parents=True, exist_ok=True)
     graph = {"repo": findings["repo"],
