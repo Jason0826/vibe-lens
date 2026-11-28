@@ -160,6 +160,24 @@ def dart_analyze(pkg: Path):
                 items.append({"code": code, "file": file, "line": int(ln) if ln.isdigit() else 0, "message": msg})
     return items, None
 
+# ---------- 出厂语法门 ----------
+
+def js_gate(html_path):
+    """HTML 内联脚本必须通过 node --check 才算出厂。
+    （2026-11-28 事故：未加引号的 z-index 键让整页脚本静默炸掉——防它再犯。）"""
+    import re as _re, subprocess as _sp, tempfile as _tmp
+    html = Path(html_path).read_text(encoding="utf-8")
+    fails = []
+    for i, block in enumerate(_re.findall(r"(?s)<script>(.*?)</script>", html)):
+        with _tmp.TemporaryDirectory() as td:
+            p = Path(td) / f"blk{i}.js"
+            p.write_text(block, encoding="utf-8")
+            r = _sp.run(["node", "--check", str(p)], capture_output=True, text=True)
+            if r.returncode != 0:
+                lines = (r.stderr or "").strip().splitlines()
+                fails.append(f"块{i}: {lines[-1] if lines else '未知错误'}")
+    return fails
+
 # ---------- 单包扫描 ----------
 
 def scan_package(repo, pkg, pkg_name, analyze):
@@ -256,6 +274,7 @@ def scan(repo: Path, out_dir: Path, analyze: bool):
                .replace("__FINDINGS__", json.dumps(findings, ensure_ascii=False))
                .replace("__TITLE__", f"{repo.name} 代码沙盘"))
     (out_dir / f"{repo.name}-map.html").write_text(html, encoding="utf-8")
+    findings["_gate"] = js_gate(out_dir / f"{repo.name}-map.html")
     return findings
 
 def main():

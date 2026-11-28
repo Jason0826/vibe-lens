@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """三胞胎实验：同一份体检数据 × 三张脸。产物在 out/koi-faces/。"""
-import sys, json, datetime, argparse
+import sys, json, datetime, argparse, importlib.util
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location("vibe_lens", ROOT / "src" / "vibe_lens.py")
+vibe_lens = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(vibe_lens)
 ap = argparse.ArgumentParser()
 ap.add_argument("--data", default=str(ROOT / "out" / "koi"), help="graph.json/findings.json 所在目录")
 ap.add_argument("--out", default=str(ROOT / "out" / "koi-faces"))
@@ -31,5 +34,8 @@ for f in sorted(Path(__file__).parent.glob("face_*.html")):
     parts = face.split("_")
     dest = OUT / f"{parts[0].upper()}-{parts[1]}.html"
     dest.write_text(html, encoding="utf-8")
-    print(f"脸 {face} -> {dest.name}")
+    gate = vibe_lens.js_gate(dest)
+    print(f"脸 {face} -> {dest.name}  语法门 {'PASS' if not gate else 'FAIL ' + '; '.join(gate)}")
+    if gate:
+        sys.exit(1)
 print(f"数据: {findings['repo']} | 三胞胎生成完毕 {now}")

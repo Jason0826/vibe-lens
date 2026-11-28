@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>三胞胎 B2 · HUD 作战沙盘</title>
-<script src="https://unpkg.com/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
+<script src="../../vendor/cytoscape.min.js"></script>
 <style>
   :root { --bg:#05080f; --panel:#0a1220; --cyan:#22d3ee; --dim:#5b6b85; --amber:#f59e0b; --red:#ef4444; --green:#34d399; --line:#12203a; }
   * { box-sizing:border-box; margin:0; }
@@ -61,6 +61,10 @@
 </div>
 <script>
 const G = __DATA__, F = __FINDINGS__;
+if (typeof cytoscape === "undefined") {
+  document.body.innerHTML = '<div style="padding:40px;font:16px sans-serif;color:#ef4444">地图库没加载出来（vendor/cytoscape.min.js 丢失）——这不是数据问题，是库文件丢了</div>';
+  throw new Error("cytoscape missing");
+}
 // ---- 快照身份 ----
 document.getElementById("stamp").textContent = "快照 " + JSON.parse('__STAMP__').built + " · " + F.repo.split("\\").pop();
 // ---- 数字滚动 ----
@@ -108,7 +112,7 @@ const cy = cytoscape({ container: document.getElementById("map"), elements: els,
       label:(n)=>n.data("label"), "font-size":6.5, color:"#7d90ad", "text-valign":"bottom", "text-margin-y":2 } },
     { selector:"edge", style:{ width:1, "line-color":"#22d3ee22", "curve-style":"bezier", "target-arrow-shape":"vee",
       "target-arrow-color":"#22d3ee44", "arrow-scale":0.6 } },
-    { selector:"node.hi, edge.hi", style:{ "line-color":"#f59e0b", "target-arrow-color":"#f59e0b", "border-color":"#f59e0b", "background-color":"#7c4a03", z-index:99 } },
+    { selector:"node.hi, edge.hi", style:{ "line-color":"#f59e0b", "target-arrow-color":"#f59e0b", "border-color":"#f59e0b", "background-color":"#7c4a03", "z-index":99 } },
   ]});
 // 克隆簇节点脉冲呼吸
 let pulseOn = false;

@@ -58,6 +58,8 @@ for c in cross:
             print(f"      行号错位: {m['file']}:{m['start']} 期望「{m['sample'][0]}」实际「{got}」")
 check(f"克隆行号全部可回源验证（{checked} 处）", line_truth and checked > 0)
 
+check("出厂语法门（产品沙盘 JS 可编译）", f.get("_gate") == [], str(f.get("_gate")))
+
 print("=" * 40)
 if failures:
     print(f"SELF-CHECK FAIL：{len(failures)} 项不过 -> {failures}")
