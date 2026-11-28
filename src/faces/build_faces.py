@@ -18,12 +18,14 @@ stamp = json.dumps({"built": now, "repo": findings["repo"]}, ensure_ascii=False)
 
 OUT.mkdir(parents=True, exist_ok=True)
 
-for face in ("a_report", "b_map", "c_paper"):
-    tpl = (Path(__file__).parent / f"face_{face}.html").read_text(encoding="utf-8")
+for f in sorted(Path(__file__).parent.glob("face_*.html")):
+    face = f.stem[len("face_"):]
+    tpl = f.read_text(encoding="utf-8")
     html = (tpl.replace("__DATA__", json.dumps(graph, ensure_ascii=False))
                .replace("__FINDINGS__", json.dumps(findings, ensure_ascii=False))
                .replace("__STAMP__", stamp))
-    dest = OUT / f"{face.split('_')[0].upper()}-{face.split('_')[1]}.html"
+    parts = face.split("_")
+    dest = OUT / f"{parts[0].upper()}-{parts[1]}.html"
     dest.write_text(html, encoding="utf-8")
     print(f"脸 {face} -> {dest.name}")
 print(f"数据: {findings['repo']} | 三胞胎生成完毕 {now}")

@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>三胞胎 B2 · HUD 作战沙盘</title>
+<script src="https://unpkg.com/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
+<style>
+  :root { --bg:#05080f; --panel:#0a1220; --cyan:#22d3ee; --dim:#5b6b85; --amber:#f59e0b; --red:#ef4444; --green:#34d399; --line:#12203a; }
+  * { box-sizing:border-box; margin:0; }
+  body { background:var(--bg); color:#c8d6e8; font:13px/1.6 Consolas,"Segoe UI",monospace; height:100vh; display:flex; flex-direction:column; overflow:hidden;
+         background-image:linear-gradient(#0a1424 1px,transparent 1px),linear-gradient(90deg,#0a1424 1px,transparent 1px); background-size:28px 28px; }
+  #head { display:flex; align-items:baseline; gap:22px; padding:10px 20px; background:var(--panel); border-bottom:1px solid var(--cyan);
+          box-shadow:0 0 18px #22d3ee33; }
+  #head h1 { font-size:15px; letter-spacing:3px; color:var(--cyan); text-shadow:0 0 12px #22d3ee88; }
+  .stat { font-size:12px; color:var(--dim); } .stat b { font-size:20px; color:#e8f4ff; margin-left:6px; }
+  .stat b.warn { color:var(--amber); } .stat b.ok { color:var(--green); }
+  #head .stamp { margin-left:auto; color:var(--dim); font-size:11px; }
+  #main { flex:1; display:flex; min-height:0; }
+  #map { flex:1; }
+  #rail { width:330px; background:var(--panel); border-left:1px solid var(--line); padding:14px; overflow-y:auto; }
+  #rail h2 { font-size:12px; letter-spacing:2px; color:var(--cyan); margin:14px 0 8px; }
+  .cluster { border:1px solid var(--line); border-radius:6px; padding:8px 10px; margin:6px 0; cursor:pointer; transition:all .2s; }
+  .cluster:hover { border-color:var(--amber); background:#f59e0b14; box-shadow:0 0 12px #f59e0b33; }
+  .cluster b { color:var(--amber); font-size:12px; } .cluster .loc { color:var(--dim); font-size:11px; display:block; }
+  .bars { margin:6px 0; } .brow { display:flex; align-items:center; margin:4px 0; font-size:11px; }
+  .brow .nm { width:110px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .brow .tr { flex:1; background:#0d1a30; height:12px; border-radius:2px; overflow:hidden; }
+  .brow .fl { height:100%; background:linear-gradient(90deg,#164e63,var(--cyan)); width:0; transition:width 1.2s cubic-bezier(.2,.8,.2,1); box-shadow:0 0 8px #22d3ee55; }
+  .brow .ct { width:80px; text-align:right; color:var(--dim); }
+  .legend { padding:6px 20px; font-size:11px; color:var(--dim); background:var(--panel); border-top:1px solid var(--line); }
+  .legend .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin:0 4px 0 12px; }
+  #scan { position:fixed; left:0; right:0; height:2px; background:linear-gradient(90deg,transparent,#22d3ee66,transparent); animation:scan 6s linear infinite; pointer-events:none; }
+  @keyframes scan { 0%{top:0} 100%{top:100%} }
+</style>
+</head>
+<body>
+<div id="scan"></div>
+<div id="head">
+  <h1>KOI // 作战沙盘</h1>
+  <span class="stat">文件<b id="c1" class="ok">0</b></span>
+  <span class="stat">可达<b id="c2" class="ok">0</b></span>
+  <span class="stat">克隆簇<b id="c3" class="warn">0</b></span>
+  <span class="stat">死码<b id="c4" class="ok">0</b></span>
+  <span class="stamp" id="stamp"></span>
+</div>
+<div id="main">
+  <div id="map"></div>
+  <div id="rail">
+    <h2>▍威胁清单（点它 → 定位到图）</h2>
+    <div id="clusters"></div>
+    <h2>▍板块体量</h2>
+    <div class="bars" id="bars"></div>
+  </div>
+</div>
+<div class="legend">
+  列 = 离入口第几跳（数据自算，不是人摆的）
+  <span class="dot" style="background:#7ee787"></span>入口
+  <span class="dot" style="background:#5b7fbf"></span>活代码
+  <span class="dot" style="background:transparent;border:2px solid #f59e0b;width:6px;height:6px"></span>克隆
+  悬停连线高亮 · 点威胁清单定位
+</div>
+<script>
+const G = __DATA__, F = __FINDINGS__;
+// ---- 快照身份 ----
+document.getElementById("stamp").textContent = "快照 " + JSON.parse('__STAMP__').built + " · " + F.repo.split("\\").pop();
+// ---- 数字滚动 ----
+function count(el, to){ let s=null; const t0=performance.now();
+  const step=(ts)=>{ if(!s)s=ts; const p=Math.min(1,(ts-s)/900);
+    el.textContent=Math.round(to*(1-Math.pow(1-p,3))); if(p<1)requestAnimationFrame(step); };
+  requestAnimationFrame(step); }
+count(document.getElementById("c1"), F.totals.dart_files);
+count(document.getElementById("c2"), F.totals.reachable_from_main);
+count(document.getElementById("c3"), F.clones_human.length);
+count(document.getElementById("c4"), F.totals.orphans + F.totals.transitive_dead);
+// ---- 层次：BFS 深度定列 ----
+const adj = {}; G.edges.forEach(e => (adj[e.source] = adj[e.source]||[]).push(e.target));
+const entry = G.nodes.find(n => n.status === "entry");
+const depth = {}; depth[entry.id] = 0;
+let q = [entry.id];
+while(q.length){ const cur = q.shift();
+  for (const nx of (adj[cur]||[])) if (depth[nx] === undefined){ depth[nx] = depth[cur]+1; q.push(nx); } }
+G.nodes.forEach(n => { if (depth[n.id] === undefined) depth[n.id] = 99; });
+const maxD = Math.max(...Object.values(depth));
+// ---- 布局：列=深度，行=按目录排序 ----
+const pos = {};
+const byCol = {};
+G.nodes.forEach(n => { const d = Math.min(depth[n.id], maxD+1);
+  (byCol[d] = byCol[d]||[]).push(n); });
+Object.entries(byCol).forEach(([d, ns]) => {
+  ns.sort((a,b)=>a.id.localeCompare(b.id));
+  ns.forEach((n,i) => { pos[n.id] = { x: 60 + d*230, y: 60 + i*44 - (ns.length-1)*22 }; });
+});
+// ---- 克隆标记 ----
+const cloneFiles = new Set();
+F.clones_human.forEach(c => c.members.forEach(m => cloneFiles.add(m.file)));
+const els = G.nodes.map(n => ({ group:"nodes", data:{ id:n.id, label:n.id.split("/").pop(),
+  lines:n.lines, status:n.status, clone:cloneFiles.has(n.id), d:Math.min(depth[n.id],maxD+1) }, position:pos[n.id], selectable:false }));
+const cy = cytoscape({ container: document.getElementById("map"), elements: els,
+  layout:{ name:"preset", fit:{padding:40}, animate:true, animationDuration:800 },
+  wheelSensitivity:0.2,
+  style:[
+    { selector:"node", style:{
+      "background-color":(n)=>n.data("status")==="entry"?"#7ee787":"#1b3a5c",
+      "border-width":(n)=>n.data("clone")?2.5:(n.data("status")==="entry"?1.5:0.5),
+      "border-color":(n)=>n.data("clone")?"#f59e0b":"#22d3ee55",
+      width:(n)=>Math.max(14,Math.min(34,Math.sqrt(n.data("lines"))*2.2)),
+      height:(n)=>Math.max(14,Math.min(34,Math.sqrt(n.data("lines"))*2.2)),
+      label:(n)=>n.data("label"), "font-size":6.5, color:"#7d90ad", "text-valign":"bottom", "text-margin-y":2 } },
+    { selector:"edge", style:{ width:1, "line-color":"#22d3ee22", "curve-style":"bezier", "target-arrow-shape":"vee",
+      "target-arrow-color":"#22d3ee44", "arrow-scale":0.6 } },
+    { selector:"node.hi, edge.hi", style:{ "line-color":"#f59e0b", "target-arrow-color":"#f59e0b", "border-color":"#f59e0b", "background-color":"#7c4a03", z-index:99 } },
+  ]});
+// 克隆簇节点脉冲呼吸
+let pulseOn = false;
+setInterval(()=>{ pulseOn=!pulseOn;
+  cy.nodes().forEach(n=>{ if(n.data("clone")) n.style("border-width", pulseOn?4:2.5).style("border-color", pulseOn?"#ffd07a":"#f59e0b"); });
+}, 900);
+// 悬停高亮邻接线
+cy.on("mouseover","node",e=>{ e.target.neighborhood().addClass("hi"); });
+cy.on("mouseout","node",e=>{ e.target.neighborhood().removeClass("hi"); });
+// ---- 右栏：威胁清单 + 板块体量 ----
+document.getElementById("clusters").innerHTML = F.clones_human.map((c,i)=>{
+  const key = c.members.map(m=>m.file).join("|");
+  return `<div class="cluster" data-k="${key}"><b>威胁 ${String(i+1).padStart(2,"0")} · ${c.span} 行克隆</b>
+    <span class="loc">${c.members.map(m=>m.file.split("/").slice(-2).join("/")+":"+m.start).join("　")}</span></div>`; }).join("");
+document.querySelectorAll(".cluster").forEach(el => el.addEventListener("click", ()=>{
+  cy.elements().removeClass("hi");
+  const files = el.dataset.k.split("|");
+  const sel = cy.nodes().filter(n => files.includes(n.id()));
+  sel.addClass("hi"); sel.neighborhood().addClass("hi");
+  cy.animate({ fit:{ eles:sel.closedNeighborhood(), padding:120 } }, { duration:600 });
+}));
+const groups = {}; G.nodes.forEach(n=>{ const g=n.id.split("/").slice(0,-1).join("/").replace(/^ui\/lib\/(src\/)?/,"")||"/";
+  groups[g]=groups[g]||{c:0,l:0}; groups[g].c++; groups[g].l+=n.lines; });
+const maxL = Math.max(...Object.values(groups).map(g=>g.l));
+document.getElementById("bars").innerHTML = Object.entries(groups).sort((a,b)=>b[1].l-a[1].l).map(([g,v])=>
+  `<div class="brow"><span class="nm">${g}</span><span class="tr"><span class="fl" data-w="${v.l/maxL*100}"></span></span><span class="ct">${v.c}·${v.l}行</span></div>`).join("");
+requestAnimationFrame(()=>document.querySelectorAll(".fl").forEach(f=>f.style.width=f.dataset.w+"%"));
+</script>
+</body>
+</html>
