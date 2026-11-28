@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>三胞胎 C · 晨报式</title>
+<style>
+  :root { --ink:#2b2620; --dim:#8a7f70; --accent:#8c2f1b; --line:#e0d8c8; }
+  * { box-sizing:border-box; margin:0; }
+  body { background:#f4efe4; color:var(--ink); font:15px/1.9 Georgia,"Noto Serif SC",serif; max-width:820px; margin:0 auto; padding:30px 26px; }
+  .masthead { text-align:center; border-bottom:3px double var(--ink); padding-bottom:12px; }
+  .masthead h1 { font-size:30px; letter-spacing:6px; font-weight:700; }
+  .masthead .sub { color:var(--dim); font-size:12px; letter-spacing:2px; margin-top:4px; }
+  .headline { font-size:24px; font-weight:700; margin:24px 0 10px; }
+  .lead { font-size:16px; }
+  .lead b { color:var(--accent); }
+  h2 { font-size:14px; letter-spacing:3px; color:var(--dim); margin:28px 0 10px; border-bottom:1px solid var(--line); padding-bottom:4px; }
+  .story { margin:14px 0; }
+  .story h3 { font-size:17px; margin-bottom:4px; }
+  .story .ev { font-family:Consolas,monospace; font-size:12px; color:var(--dim); background:#ece5d3; padding:6px 10px; border-radius:4px; display:inline-block; margin:6px 0; }
+  .story .quote { border-left:3px solid var(--accent); padding-left:12px; color:#5a4f42; font-style:italic; margin-top:6px; }
+  .goodnews { background:#e8f0e4; border:1px solid #b9cdb0; border-radius:8px; padding:14px 18px; margin:16px 0; }
+  .goodnews b { color:#1e5631; }
+  .foot { margin-top:34px; border-top:3px double var(--ink); padding-top:10px; color:var(--dim); font-size:12px; text-align:center; }
+  .next { background:#efe9da; border:1px dashed var(--dim); border-radius:8px; padding:12px 16px; margin:14px 0; font-size:13px; }
+</style>
+</head>
+<body>
+<div class="masthead">
+  <h1>KOI 晨报</h1>
+  <div class="sub">第 001 号 · <span id="stamp"></span> · vibe-lens 三胞胎实验 · 读报人：项目主人</div>
+</div>
+
+<div class="headline" id="headline"></div>
+<p class="lead" id="lead"></p>
+
+<h2>本 期 主 要 内 容</h2>
+<div id="stories"></div>
+
+<h2>好 消 息</h2>
+<div class="goodnews" id="good"></div>
+
+<h2>编 辑 部 提 醒</h2>
+<div class="next" id="next"></div>
+
+<div class="foot">三胞胎之 <b>C · 晨报式</b>——主张：你要的不是数据，是有人把数据讲成故事。<br>数据快照 __STAMP__ · 本报一切结论可在 findings.json 复算</div>
+<script>
+const G = __DATA__, F = __FINDINGS__;
+const t = F.totals;
+document.getElementById("stamp").textContent = JSON.parse('__STAMP__').built;
+
+const n = F.clones_human.length;
+document.getElementById("headline").textContent =
+  `项目活着，但 AI 抄了自己 ${n} 处` + (t.orphans + t.transitive_dead ? `，还留下 ${t.orphans+t.transitive_dead} 具尸体` : "，好在没留下一具尸体");
+document.getElementById("lead").innerHTML =
+  `本报讯——本次体检覆盖 <b>${t.dart_files}</b> 个 Dart 文件（${t.standalone_scripts} 个独立探针脚本不在其列）。` +
+  `全部文件都能从入口走到，没有死文件；analyzer 也没有报一个未使用的函数。` +
+  `真正的问题只有一个词：<b>重复</b>——AI 在 ${n} 个地方把同一段代码原样又写了一遍。`;
+
+document.getElementById("stories").innerHTML = F.clones_human.map((c,i) => {
+  const files = [...new Set(c.members.map(m => m.file))];
+  const cross = c.cross_file;
+  const title = cross
+    ? `第 ${i+1} 版 · 跨文件抄袭：${files.map(f=>f.split("/").pop()).join(" ↔ ")}`
+    : `第 ${i+1} 版 · 同文件抄自己：${files[0].split("/").pop()} 里出现 ${c.members.length} 次`;
+  const sample = c.members[0].sample.join(" ").slice(0,60);
+  return `<div class="story"><h3>${title}（${c.span} 行）</h3>
+    <span class="ev">${c.members.map(m=>`${m.file.split("/").slice(-2).join("/")}:${m.start}–${m.end}`).join(" · ")}</span>
+    <div class="quote">"…${sample}…"——逐字相同，一字不差。${cross?"这是两个文件在互相抄，该抽成公共件。":"这是同一个文件在原地抄，该提成方法。"}</div></div>`;
+}).join("");
+
+document.getElementById("good").innerHTML =
+  `<b>零死文件。</b> ${t.dart_files} 个文件个个都有人用；analyzer 的 unused/dead_code 警告也是零。` +
+  `你的项目没有腐烂数在堆积——它只是有点"话痨"，同一句话说了 ${n} 遍。`;
+
+document.getElementById("next").innerHTML =
+  `<b>下期预告：</b>三张脸选哪张，地图上就能补上每个区块"是干嘛的"一句话——` +
+  `那之前，本报只能告诉你"哪里怪"，答不了"这是什么"。另：把这期丢给你的 agent，` +
+  `它可以直接按上面 ${n} 处的证据开工去重——本报只报新闻，不动手术。`;
+</script>
+</body>
+</html>

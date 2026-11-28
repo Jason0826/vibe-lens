@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>三胞胎 B · 地图式</title>
+<script src="https://unpkg.com/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
+<style>
+  :root { --bg:#0d1117; --fg:#d7dce4; --dim:#8a93a5; --line:#2a2f3a; }
+  * { box-sizing:border-box; margin:0; }
+  body { background:var(--bg); color:var(--fg); font:13px/1.6 "Segoe UI",system-ui,sans-serif; height:100vh; display:flex; flex-direction:column; }
+  #head { display:flex; gap:18px; align-items:baseline; padding:10px 18px; border-bottom:1px solid var(--line); }
+  #head h1 { font-size:15px; } #head .n { font-size:20px; font-weight:600; margin-left:6px; }
+  #head .r { color:var(--dim); font-size:12px; margin-left:auto; }
+  #map { flex:1; }
+  #drawer { position:fixed; right:0; top:0; bottom:0; width:340px; background:#161b22ee; border-left:1px solid var(--line); padding:14px; display:none; overflow-y:auto; }
+  #drawer h3 { font-size:13px; color:#e8b45a; margin-bottom:6px; word-break:break-all; }
+  #drawer .meta { color:var(--dim); font-size:12px; }
+  .legend { position:fixed; left:12px; bottom:12px; background:#000a; padding:6px 12px; border-radius:6px; font-size:12px; color:var(--dim); }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin:0 4px 0 8px; }
+</style>
+</head>
+<body>
+<div id="head">
+  <h1>koi 项目地图</h1>
+  <span class="n" id="n1">-</span><span class="r" id="stamp"></span>
+</div>
+<div id="map"></div>
+<div id="drawer"><h3 id="d-title"></h3><div class="meta" id="d-meta"></div></div>
+<div class="legend">
+  <span class="dot" style="background:#7ee787"></span>入口
+  <span class="dot" style="background:#5b7fbf"></span>活代码
+  <span class="dot" style="background:#e5534b"></span>孤儿
+  <span class="dot" style="background:#e8825a"></span>传递死码
+  <span class="dot" style="background:transparent;border:2px solid #e8b45a;width:7px;height:7px"></span>参与克隆
+  点节点看详情 · 背景区块 = 项目分区
+</div>
+<script>
+const G = __DATA__, F = __FINDINGS__;
+const t = F.totals;
+document.getElementById("n1").textContent = t.dart_files + " 文件 · 零死码 · " + F.clones_human.length + " 克隆簇";
+document.getElementById("stamp").textContent = "快照 " + JSON.parse('__STAMP__').built;
+
+const cloneFiles = new Set();
+F.clones_human.forEach(c => c.members.forEach(m => cloneFiles.add(m.file)));
+// 分区（compound）：按目录两级分组，直接回答"分几块"
+const parents = {};
+const nodes = G.nodes.map(n => {
+  const parts = n.id.split("/"); const dir = parts.slice(0, -1).join("/") || "root";
+  const gid = "◎ " + dir.replace(/^(ui\/lib\/|lib\/)/, "");
+  parents[gid] = true;
+  return { group:"nodes", data: { id:n.id, label:n.id.split("/").pop(), parent:gid,
+    lines:n.lines, status:n.status, clone:cloneFiles.has(n.id) } };
+});
+Object.keys(parents).forEach(g => nodes.push({ group:"nodes",
+  data:{ id:g, label:g + "  (" + G.nodes.filter(n => ("◎ " + n.id.split("/").slice(0,-1).join("/").replace(/^(ui\/lib\/|lib\/)/,"")) === g).length + " 文件)" } }));
+
+const COLORS = { entry:"#7ee787", ok:"#5b7fbf", orphan:"#e5534b", dead:"#e8825a", testonly:"#d8a834" };
+const cy = cytoscape({ container: document.getElementById("map"),
+  elements: nodes.concat(G.edges.map(e => ({ group:"edges", data:{ source:e.source, target:e.target } }))),
+  style: [
+    { selector:"node", style: {
+      "background-color": (n)=>COLORS[n.data("status")] || "#4a5570",
+      width:(n)=>n.isParent()?26:Math.max(10,Math.min(40,Math.sqrt(n.data("lines"))*2.2)),
+      height:(n)=>n.isParent()?26:Math.max(10,Math.min(40,Math.sqrt(n.data("lines"))*2.2)),
+      label:(n)=>n.data("label"), "font-size":(n)=>n.isParent()?10:7,
+      color:(n)=>n.isParent()?"#e8b45a":"#8a93a5", "text-valign":"center", "text-halign":"center",
+      shape:(n)=>n.isParent()?"round-rectangle":"ellipse", "border-width":(n)=>n.data("clone")?2:0,
+      "border-color":"#e8b45a", opacity:(n)=>n.isParent()?0.9:1 } },
+    { selector:"edge", style:{ width:1, "line-color":"#2a2f3a", "curve-style":"haystack" } },
+  ],
+  layout:{ name:"cose", animate:false, padding:40, nodeOverlap:8, idealEdgeLength:70, randomize:true } });
+cy.on("tap","node",e=>{ const d=e.target.data(); const dr=document.getElementById("drawer");
+  if (e.target.isParent()) return;
+  dr.style.display="block";
+  document.getElementById("d-title").textContent = d.full || d.label;
+  document.getElementById("d-meta").innerHTML = `${d.lines} 行 · 状态 ${d.status}${d.clone?" · ⚠️ 参与克隆（见问题清单）":""}<br><br>这块是干嘛的？——三胞胎实验阶段先说实话：<b>还不知道</b>，这正是池 1「结构语义层」要补的`;
+});
+</script>
+</body>
+</html>

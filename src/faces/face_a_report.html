@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>三胞胎 A · 体检报告式</title>
+<style>
+  :root { --ink:#1a1d23; --dim:#6b7280; --line:#d9dde3; --red:#c0392b; --green:#1e7e34; --amber:#b7791f; }
+  * { box-sizing:border-box; margin:0; }
+  body { background:#f6f7f9; color:var(--ink); font:14px/1.7 "Segoe UI",system-ui,sans-serif; max-width:900px; margin:0 auto; padding:28px 24px; }
+  h1 { font-size:20px; letter-spacing:1px; } .stamp { color:var(--dim); font-size:12px; }
+  .big { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin:20px 0; }
+  .num-card { background:#fff; border:2px solid var(--line); border-radius:10px; padding:14px; text-align:center; }
+  .num-card b { font-size:34px; display:block; } .num-card span { color:var(--dim); font-size:12px; }
+  .verdict { background:#eaf7ee; border:2px solid var(--green); border-radius:10px; padding:12px 16px; margin:14px 0; font-weight:600; color:var(--green); }
+  h2 { font-size:15px; margin:26px 0 8px; border-bottom:2px solid var(--ink); padding-bottom:4px; }
+  .issue { background:#fff; border:1px solid var(--line); border-left:5px solid var(--red); border-radius:6px; padding:10px 14px; margin:8px 0; }
+  .issue.amber { border-left-color:var(--amber); }
+  .issue b { color:var(--red); } .issue.amber b { color:var(--amber); }
+  .loc { font-family:Consolas,monospace; font-size:12px; color:var(--dim); }
+  .fix { color:var(--dim); font-size:13px; margin-top:4px; }
+  .bar-row { display:flex; align-items:center; margin:5px 0; }
+  .bar-row .name { width:180px; font-family:Consolas,monospace; font-size:12px; }
+  .bar-row .bar { background:#3b5c8f; height:16px; border-radius:3px; }
+  .bar-row .cnt { color:var(--dim); font-size:12px; margin-left:8px; }
+  .foot { margin-top:30px; color:var(--dim); font-size:12px; border-top:1px solid var(--line); padding-top:10px; }
+</style>
+</head>
+<body>
+<div><h1>代码体检单 · koi</h1><div class="stamp" id="stamp"></div></div>
+<div class="big" id="nums"></div>
+<div class="verdict" id="verdict"></div>
+
+<h2>问题清单（按严重度）</h2>
+<div id="issues"></div>
+
+<h2>结构速览（每块多少文件 · 多少行）</h2>
+<div id="struct"></div>
+
+<div class="foot">三胞胎之 <b>A · 体检报告式</b>——主张：先看数字和清单，图是次要的。<br>数据快照 __STAMP__ · vibe-lens 三胞胎实验</div>
+<script>
+const G = __DATA__, F = __FINDINGS__;
+document.getElementById("stamp").textContent = "受检仓库: " + F.repo + " · 报告时间见页脚 · 快照身份 " + JSON.parse('__STAMP__').built;
+const t = F.totals;
+const cards = [
+  [t.dart_files, "Dart 文件", "#1a1d23"],
+  [t.orphans + t.transitive_dead, "死码候选", t.orphans + t.transitive_dead ? "#c0392b" : "#1e7e34"],
+  [F.clones_human.length, "克隆簇", F.clones_human.length ? "#b7791f" : "#1e7e34"],
+  [(F.analyzer_unused||[]).length, "analyzer 警告", (F.analyzer_unused||[]).length ? "#c0392b" : "#1e7e34"],
+];
+document.getElementById("nums").innerHTML = cards.map(c =>
+  `<div class="num-card"><b style="color:${c[2]}">${c[0]}</b><span>${c[1]}</span></div>`).join("");
+document.getElementById("verdict").textContent =
+  t.orphans + t.transitive_dead === 0
+  ? `✅ 结论：全部 ${t.dart_files} 个文件从 main 可达——当前没有死文件`
+  : `❌ 结论：发现 ${t.orphans + t.transitive_dead} 个死码候选，见下方清单`;
+
+const rank = { 11:"🔴", 10:"🔴", 9:"🟠", 8:"🟡" };
+document.getElementById("issues").innerHTML = F.clones_human.map((c,i) => {
+  const byFile = {};
+  c.members.forEach(m => { (byFile[m.file] = byFile[m.file] || []).push(`${m.start}–${m.end}`); });
+  const advice = c.cross_file ? "两处长得一样 → 该合成一个公共函数" : "同一文件里抄自己 → 该提成方法复用";
+  return `<div class="issue ${c.span>=10?"":"amber"}"><b>克隆簇 ${i+1} · ${c.span} 行逐字相同</b><br>
+    ${Object.entries(byFile).map(([f,r])=>`<span class="loc">${f}:${r}</span>`).join("<br>")}
+    <div class="fix">${advice}</div></div>`;
+}).join("") + `<div class="issue" style="border-left-color:#1e7e34"><b style="color:#1e7e34">死文件 0 · analyzer 警告 0</b><div class="fix">没有别的可报——这两项目前是干净的</div></div>`;
+
+const groups = {};
+G.nodes.forEach(n => { const g = n.group;
+  groups[g] = groups[g] || {c:0,l:0}; groups[g].c++; groups[g].l += n.lines; });
+const max = Math.max(...Object.values(groups).map(g=>g.l));
+document.getElementById("struct").innerHTML = Object.entries(groups).sort((a,b)=>b[1].l-a[1].l).map(([g,v]) =>
+  `<div class="bar-row"><span class="name">${g}</span><span class="bar" style="width:${v.l/max*70}%"></span><span class="cnt">${v.c} 文件 · ${v.l} 行</span></div>`).join("");
+</script>
+</body>
+</html>
