@@ -9,66 +9,64 @@
   * { box-sizing:border-box; margin:0; }
   body { background:var(--bg); color:#c8d6e8; font:13px/1.6 Consolas,"Segoe UI",monospace; height:100vh; display:flex; flex-direction:column; overflow:hidden;
          background-image:linear-gradient(#0a1424 1px,transparent 1px),linear-gradient(90deg,#0a1424 1px,transparent 1px); background-size:28px 28px; }
-  #head { display:flex; align-items:baseline; gap:22px; padding:10px 20px; background:var(--panel); border-bottom:1px solid var(--cyan);
-          box-shadow:0 0 18px #22d3ee33; }
+  #head { display:flex; align-items:baseline; gap:20px; padding:9px 20px; background:var(--panel); border-bottom:1px solid var(--cyan); box-shadow:0 0 18px #22d3ee33; }
   #head h1 { font-size:15px; letter-spacing:3px; color:var(--cyan); text-shadow:0 0 12px #22d3ee88; }
-  .stat { font-size:12px; color:var(--dim); } .stat b { font-size:20px; color:#e8f4ff; margin-left:6px; }
+  .stat { font-size:12px; color:var(--dim); } .stat b { font-size:19px; color:#e8f4ff; margin-left:6px; }
   .stat b.warn { color:var(--amber); } .stat b.ok { color:var(--green); }
   #head .stamp { margin-left:auto; color:var(--dim); font-size:11px; }
-  #main { flex:1; display:flex; min-height:0; }
+  #main { flex:1; display:flex; min-height:0; position:relative; }
   #map { flex:1; }
-  #rail { width:330px; background:var(--panel); border-left:1px solid var(--line); padding:14px; overflow-y:auto; }
-  #rail h2 { font-size:12px; letter-spacing:2px; color:var(--cyan); margin:14px 0 8px; }
+  #rail { width:330px; background:var(--panel); border-left:1px solid var(--line); padding:12px; overflow-y:auto; }
+  #rail h2 { font-size:12px; letter-spacing:2px; color:var(--cyan); margin:12px 0 8px; }
   .cluster { border:1px solid var(--line); border-radius:6px; padding:8px 10px; margin:6px 0; cursor:pointer; transition:all .2s; }
-  .cluster:hover { border-color:var(--amber); background:#f59e0b14; box-shadow:0 0 12px #f59e0b33; }
+  .cluster:hover { border-color:var(--amber); background:#f59e0b14; }
   .cluster b { color:var(--amber); font-size:12px; } .cluster .loc { color:var(--dim); font-size:11px; display:block; }
   .bars { margin:6px 0; } .brow { display:flex; align-items:center; margin:4px 0; font-size:11px; }
-  .brow .nm { width:110px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .brow .nm { width:105px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .brow .tr { flex:1; background:#0d1a30; height:12px; border-radius:2px; overflow:hidden; }
-  .brow .fl { height:100%; background:linear-gradient(90deg,#164e63,var(--cyan)); width:0; transition:width 1.2s cubic-bezier(.2,.8,.2,1); box-shadow:0 0 8px #22d3ee55; }
-  .brow .ct { width:80px; text-align:right; color:var(--dim); }
-  .legend { padding:6px 20px; font-size:11px; color:var(--dim); background:var(--panel); border-top:1px solid var(--line); }
+  .brow .fl { height:100%; background:linear-gradient(90deg,#164e63,var(--cyan)); width:0; transition:width 1.2s cubic-bezier(.2,.8,.2,1); }
+  .brow .ct { width:76px; text-align:right; color:var(--dim); }
+  .legend { padding:5px 20px; font-size:11px; color:var(--dim); background:var(--panel); border-top:1px solid var(--line); }
   .legend .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin:0 4px 0 12px; }
-  #scan { position:fixed; left:0; right:0; height:2px; background:linear-gradient(90deg,transparent,#22d3ee66,transparent); animation:scan 6s linear infinite; pointer-events:none; }
-  @keyframes scan { 0%{top:0} 100%{top:100%} }
+  #info { position:fixed; left:14px; bottom:40px; width:430px; max-height:45vh; overflow-y:auto; background:#0a1220f2; border:1px solid var(--cyan);
+          border-radius:8px; padding:12px 14px; display:none; box-shadow:0 0 24px #22d3ee22; z-index:50; }
+  #info h3 { font-size:12px; color:var(--cyan); word-break:break-all; margin-bottom:6px; }
+  #info .row { font-size:12px; margin:3px 0; } #info .dim2 { color:var(--dim); font-size:11px; word-break:break-all; }
+  #info .x { float:right; cursor:pointer; color:var(--dim); } #info .x:hover { color:#fff; }
+  .hint { color:var(--dim); font-size:11px; margin-top:6px; }
 </style>
 </head>
 <body>
-<div id="scan"></div>
 <div id="head">
   <h1>KOI // 作战沙盘</h1>
   <span class="stat">文件<b id="c1" class="ok">0</b></span>
   <span class="stat">可达<b id="c2" class="ok">0</b></span>
   <span class="stat">克隆簇<b id="c3" class="warn">0</b></span>
-  <span class="stat">死码<b id="c4" class="ok">0</b></span>
+  <span class="stat">死码<b id="c4" class="warn">0</b></span>
   <span class="stamp" id="stamp"></span>
 </div>
 <div id="main">
   <div id="map"></div>
+  <div id="info"><span class="x" onclick="clearFocus()">✕</span><div id="info-body"></div></div>
   <div id="rail">
-    <h2>▍威胁清单（点它 → 定位到图）</h2>
+    <h2>▍威胁清单（点它 → 全图变暗只亮现场）</h2>
     <div id="clusters"></div>
     <h2>▍板块体量</h2>
     <div class="bars" id="bars"></div>
+    <div class="hint">点图上节点 = 看它是谁/连着谁，其余变暗 · 点空白处 = 恢复全图</div>
   </div>
 </div>
 <div class="legend">
-  列 = 离入口第几跳（数据自算，不是人摆的）
+  框 = 板块（目录）· 线 = import 方向 · 连接断掉的框外圆 = 没人引用的孤儿
   <span class="dot" style="background:#7ee787"></span>入口
-  <span class="dot" style="background:#5b7fbf"></span>活代码
+  <span class="dot" style="background:#3b6ea5"></span>活代码
+  <span class="dot" style="background:#e5534b"></span>死码
   <span class="dot" style="background:transparent;border:2px solid #f59e0b;width:6px;height:6px"></span>克隆
-  悬停连线高亮 · 点威胁清单定位
 </div>
 <script>
 const G = __DATA__, F = __FINDINGS__, STAMP = __STAMP__;
 window.addEventListener("error", e => { const d = document.createElement("div"); d.style.cssText = "position:fixed;top:0;left:0;right:0;background:#7f1d1d;color:#fff;padding:10px;z-index:9999;font:13px monospace"; d.textContent = "页面脚本运行时错误: " + e.message; document.body.appendChild(d); });
-if (typeof cytoscape === "undefined") {
-  document.body.innerHTML = '<div style="padding:40px;font:16px sans-serif;color:#ef4444">地图库没加载出来（vendor/cytoscape.min.js 丢失）——这不是数据问题，是库文件丢了</div>';
-  throw new Error("cytoscape missing");
-}
-// ---- 快照身份 ----
 document.getElementById("stamp").textContent = "快照 " + STAMP.built + " · " + F.repo.split("\\").pop();
-// ---- 数字滚动 ----
 function count(el, to){ let s=null; const t0=performance.now();
   const step=(ts)=>{ if(!s)s=ts; const p=Math.min(1,(ts-s)/900);
     el.textContent=Math.round(to*(1-Math.pow(1-p,3))); if(p<1)requestAnimationFrame(step); };
@@ -77,66 +75,115 @@ count(document.getElementById("c1"), F.totals.dart_files);
 count(document.getElementById("c2"), F.totals.reachable_from_main);
 count(document.getElementById("c3"), F.clones_human.length);
 count(document.getElementById("c4"), F.totals.orphans + F.totals.transitive_dead);
-// ---- 层次：BFS 深度定列 ----
-const adj = {}; G.edges.forEach(e => (adj[e.source] = adj[e.source]||[]).push(e.target));
-const entry = G.nodes.find(n => n.status === "entry");
-const depth = {}; depth[entry.id] = 0;
-let q = [entry.id];
-while(q.length){ const cur = q.shift();
-  for (const nx of (adj[cur]||[])) if (depth[nx] === undefined){ depth[nx] = depth[cur]+1; q.push(nx); } }
-G.nodes.forEach(n => { if (depth[n.id] === undefined) depth[n.id] = 99; });
-const maxD = Math.max(...Object.values(depth));
-// ---- 布局：列=深度，行=按目录排序 ----
-const pos = {};
-const byCol = {};
-G.nodes.forEach(n => { const d = Math.min(depth[n.id], maxD+1);
-  (byCol[d] = byCol[d]||[]).push(n); });
-Object.entries(byCol).forEach(([d, ns]) => {
-  ns.sort((a,b)=>a.id.localeCompare(b.id));
-  ns.forEach((n,i) => { pos[n.id] = { x: 60 + d*230, y: 60 + i*44 - (ns.length-1)*22 }; });
+
+// ---- 层次辅助：谁连谁（信息卡用）----
+const adj = {}, radj = {};
+G.edges.forEach(e => { (adj[e.source] = adj[e.source]||[]).push(e.target); (radj[e.target] = radj[e.target]||[]).push(e.source); });
+const dirOf = id => { const p = id.split("/").slice(0,-1).join("/"); return p.replace(/^ui\/lib\/(src\/)?/, "").replace(/^lib\//, "") || "/"; };
+
+// ---- 布局：板块拼盘——模块 = 框，文件住框里（回答"分几块"）----
+const pos = {}, parents = {}, mods = {};
+G.nodes.forEach(n => { const d = dirOf(n.id); (mods[d] = mods[d]||[]).push(n); parents[d] = true; });
+const keys = Object.keys(mods).sort((a,b) => {
+  if (a === "/") return -1; if (b === "/") return 1;
+  return mods[b].length - mods[a].length; });
+const MCOLS = 3, MW = 620, MH = 320;
+keys.forEach((k, idx) => {
+  const gx = 130 + (idx % MCOLS) * MW, gy = 150 + Math.floor(idx / MCOLS) * MH;
+  const ns = mods[k].sort((a,b)=>a.id.localeCompare(b.id));
+  ns.forEach((n,i) => { pos[n.id] = { x: gx + (i%2)*250, y: gy + Math.floor(i/2)*56 }; });
 });
-// ---- 克隆标记 ----
 const cloneFiles = new Set();
 F.clones_human.forEach(c => c.members.forEach(m => cloneFiles.add(m.file)));
-const els = G.nodes.map(n => ({ group:"nodes", data:{ id:n.id, label:n.id.split("/").pop(),
-  lines:n.lines, status:n.status, clone:cloneFiles.has(n.id), d:Math.min(depth[n.id],maxD+1) }, position:pos[n.id], selectable:false }));
+const els = G.nodes.map(n => ({ group:"nodes", selectable:false, data:{ id:n.id, label:n.id.split("/").pop(),
+  full:n.id, lines:n.lines, status:n.status, clone:cloneFiles.has(n.id), dir:dirOf(n.id), parent:"M|"+dirOf(n.id) }, position:pos[n.id] }));
+Object.keys(parents).forEach(d => els.push({ group:"nodes", selectable:false,
+  data:{ id:"M|"+d, label:d, mod:true } }));
 const cy = cytoscape({ container: document.getElementById("map"),
   elements: els.concat(G.edges.map(e => ({ group:"edges", data:{ source:e.source, target:e.target } }))),
-  layout:{ name:"preset", fit:{padding:40}, animate:true, animationDuration:800 },
   wheelSensitivity:0.2,
   style:[
     { selector:"node", style:{
-      "background-color":(n)=>n.data("status")==="entry"?"#7ee787":"#1b3a5c",
-      "border-width":(n)=>n.data("clone")?2.5:(n.data("status")==="entry"?1.5:0.5),
-      "border-color":(n)=>n.data("clone")?"#f59e0b":"#22d3ee55",
-      width:(n)=>Math.max(14,Math.min(34,Math.sqrt(n.data("lines"))*2.2)),
-      height:(n)=>Math.max(14,Math.min(34,Math.sqrt(n.data("lines"))*2.2)),
-      label:(n)=>n.data("label"), "font-size":6.5, color:"#7d90ad", "text-valign":"bottom", "text-margin-y":2 } },
-    { selector:"edge", style:{ width:1.6, "line-color":"rgba(34,211,238,0.55)", "curve-style":"bezier", "target-arrow-shape":"vee",
-      "target-arrow-color":"rgba(34,211,238,0.8)", "arrow-scale":0.9 } },
-    { selector:"node.hi, edge.hi", style:{ "line-color":"#f59e0b", "target-arrow-color":"#f59e0b", "border-color":"#f59e0b", "background-color":"#7c4a03", "z-index":99 } },
-  ]});
-// 克隆簇节点脉冲呼吸
+      "background-color":(n)=>n.data("mod")?"#0d1626":(n.data("status")==="entry"?"#7ee787":n.data("status")==="orphan"?"#e5534b":n.data("status")==="dead"?"#e8825a":"#3b6ea5"),
+      width:(n)=>n.data("mod")?1:Math.max(15,Math.min(32,Math.sqrt(n.data("lines"))*2.2)),
+      height:(n)=>n.data("mod")?1:Math.max(15,Math.min(32,Math.sqrt(n.data("lines"))*2.2)),
+      label:(n)=>n.data("mod")?n.data("label"):n.data("label"), "font-size":(n)=>n.data("mod")?11:7.5,
+      color:(n)=>n.data("mod")?"#e8b45a":"#8fa3bd", "text-valign":(n)=>n.data("mod")?"top":"bottom",
+      "border-width":(n)=>n.data("mod")?1.2:(n.data("clone")?2.5:0),
+      "border-color":(n)=>n.data("clone")?"#f59e0b":"#22d3ee44",
+      "shape":(n)=>n.data("mod")?"round-rectangle":"ellipse", "padding-relative":0.28 } },
+    { selector:"edge", style:{ width:1.6, "line-color":"rgba(34,211,238,0.5)", "curve-style":"bezier",
+      "target-arrow-shape":"vee", "target-arrow-color":"rgba(34,211,238,0.75)", "arrow-scale":0.9 } },
+    { selector:".dimmed", style:{ opacity:0.05 } },
+    { selector:"node.focusN", style:{ "border-width":3.5, "border-color":"#f59e0b", "background-color":"#7c4a03", "z-index":99 } },
+    { selector:"edge.focusE", style:{ "line-color":"#f59e0b", "target-arrow-color":"#f59e0b", width:2.5, "z-index":98 } },
+  ],
+  layout:{ name:"preset", fit:{padding:50}, animate:true, animationDuration:700 } });
+
 let pulseOn = false;
 setInterval(()=>{ pulseOn=!pulseOn;
-  cy.nodes().forEach(n=>{ if(n.data("clone")) n.style("border-width", pulseOn?4:2.5).style("border-color", pulseOn?"#ffd07a":"#f59e0b"); });
-}, 900);
-// 悬停高亮邻接线
-cy.on("mouseover","node",e=>{ e.target.neighborhood().addClass("hi"); });
-cy.on("mouseout","node",e=>{ e.target.neighborhood().removeClass("hi"); });
-// ---- 右栏：威胁清单 + 板块体量 ----
+  cy.nodes("[clone]").forEach(n=>n.style("border-width", pulseOn?4:2.5)); }, 900);
+
+const STATUS_CN = { entry:"入口 main", ok:"活代码", orphan:"零引用孤儿", dead:"传递死码", testonly:"仅测试引用" };
+const infoBox = document.getElementById("info"), infoBody = document.getElementById("info-body");
+function showInfo(html){ infoBody.innerHTML = html; infoBox.style.display = "block"; }
+function clearFocus(){ cy.elements().removeClass("dimmed focusN focusE"); infoBox.style.display = "none"; }
+cy.on("tap", e => { if (e.target === cy) clearFocus(); });
+
+cy.on("tap", "node", e => {
+  const n = e.target;
+  if (n.data("mod")) { // 板块：亮它的孩子们
+    const kids = n.children();
+    cy.elements().addClass("dimmed"); kids.removeClass("dimmed"); n.removeClass("dimmed");
+    const g = F.per_package ? null : null;
+    const list = kids.map(k => k.id()).join(", ");
+    showInfo(`<h3>板块 ${n.data("label")}</h3>
+      <div class="row">${kids.length} 个文件 · 上游入口有 ${kids.filter(k=>k.connectedEdges().length).length} 个有连线</div>
+      <div class="dim2">${list}</div>
+      <div class="hint">这板块"是干嘛的"——一句话注释是池1结构语义层的事，现在还答不了</div>`);
+    return;
+  }
+  // 普通文件：聚焦它和邻居
+  cy.elements().addClass("dimmed");
+  const nb = n.closedNeighborhood();
+  nb.removeClass("dimmed");
+  n.addClass("focusN"); n.connectedEdges().addClass("focusE");
+  const outs = (adj[n.id()]||[]), ins = (radj[n.id()]||[]);
+  const cloneInfo = n.data("clone") ? F.clones_human.map((c,i)=>({i,c})).filter(x => x.c.members.some(m=>m.file===n.id()))
+    .map(x => `簇${x.i+1}（${x.c.span} 行）`).join("、") : null;
+  showInfo(`<h3>${n.id()}</h3>
+    <div class="row">状态: ${STATUS_CN[n.data("status")]} · ${n.data("lines")} 行</div>
+    ${cloneInfo?`<div class="row" style="color:#f59e0b">⚠️ 参与克隆: ${cloneInfo} → 右栏点威胁定位</div>`:""}
+    <div class="row">↑ 被谁引用 (${ins.length}): <span class="dim2">${ins.map(x=>x.split("/").pop()).join(", ")||"—"}</span></div>
+    <div class="row">↓ 引用了谁 (${outs.length}): <span class="dim2">${outs.map(x=>x.split("/").pop()).join(", ")||"—"}</span></div>`);
+});
+
+// ---- 右栏威胁：按文件去重 + 聚焦模式 ----
 document.getElementById("clusters").innerHTML = F.clones_human.map((c,i)=>{
-  const key = c.members.map(m=>m.file).join("|");
-  return `<div class="cluster" data-k="${key}"><b>威胁 ${String(i+1).padStart(2,"0")} · ${c.span} 行克隆</b>
-    <span class="loc">${c.members.map(m=>m.file.split("/").slice(-2).join("/")+":"+m.start).join("　")}</span></div>`; }).join("");
+  const byFile = {};
+  c.members.forEach(m => { const k = m.file;
+    byFile[k] = byFile[k] || [Infinity, 0];
+    byFile[k][0] = Math.min(byFile[k][0], m.start); byFile[k][1] = Math.max(byFile[k][1], m.end); });
+  const lines = Object.entries(byFile).map(([k,[a,b]]) => `${k.split("/").slice(-2).join("/")}:${a}–${b}`).join("　");
+  return `<div class="cluster" data-k="${Object.keys(byFile).join("|")}"><b>威胁 ${String(i+1).padStart(2,"0")} · ${c.span} 行克隆 · ${c.cross_file?"跨文件":"同文件"}</b>
+    <span class="loc">${lines}</span></div>`; }).join("");
 document.querySelectorAll(".cluster").forEach(el => el.addEventListener("click", ()=>{
-  cy.elements().removeClass("hi");
   const files = el.dataset.k.split("|");
-  const sel = cy.nodes().filter(n => files.includes(n.id()));
-  sel.addClass("hi"); sel.neighborhood().addClass("hi");
-  cy.animate({ fit:{ eles:sel.closedNeighborhood(), padding:120 } }, { duration:600 });
+  const sel = cy.nodes().filter(n => files.includes(n.id()) && !n.data("mod"));
+  cy.elements().addClass("dimmed");
+  sel.removeClass("dimmed").addClass("focusN");
+  showInfo(`<h3>克隆现场</h3>
+    <div class="row">${files.length>1?"跨文件重复 → 让 agent 合成一个公共件":"同文件抄自己 → 让 agent 提成方法"}</div>
+    <div class="dim2">${Object.keys(byFileOf(files)).map(k=>k+":"+byFileOf(files)[k]).join("<br>")}</div>
+    <div class="hint">动不动手、怎么合，归你和 agent——本图只指认现场</div>`);
+  cy.animate({ fit:{ eles: sel, padding: 160 } }, { duration: 600 });
 }));
-const groups = {}; G.nodes.forEach(n=>{ const g=n.id.split("/").slice(0,-1).join("/").replace(/^ui\/lib\/(src\/)?/,"")||"/";
+function byFileOf(files){ const m = {};
+  F.clones_human.forEach(c => c.members.forEach(x => { if (files.includes(x.file))
+    m[x.file.split("/").slice(-2).join("/")+":"+x.start+"–"+x.end] = 1; }));
+  return m; }
+// ---- 板块体量 ----
+const groups = {}; G.nodes.forEach(n=>{ const g=dirOf(n.id);
   groups[g]=groups[g]||{c:0,l:0}; groups[g].c++; groups[g].l+=n.lines; });
 const maxL = Math.max(...Object.values(groups).map(g=>g.l));
 document.getElementById("bars").innerHTML = Object.entries(groups).sort((a,b)=>b[1].l-a[1].l).map(([g,v])=>
