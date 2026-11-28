@@ -128,6 +128,21 @@ setInterval(()=>{ pulseOn=!pulseOn;
 const STATUS_CN = { entry:"入口 main", ok:"活代码", orphan:"零引用孤儿", dead:"传递死码", testonly:"仅测试引用" };
 const infoBox = document.getElementById("info"), infoBody = document.getElementById("info-body");
 function showInfo(html){ infoBody.innerHTML = html; infoBox.style.display = "block"; }
+function copyAgent(txt, btn){
+  const done = ok => { btn.textContent = ok ? "已复制 ✓" : "复制失败，请手动选取文字"; setTimeout(()=>btn.textContent="📋 复制给 agent", 1500); };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(()=>done(true), ()=>done(false));
+  else done(false);
+}
+function AG(t){ return `<div style="margin-top:8px;border:1px dashed #22d3ee;border-radius:6px;padding:8px;background:#0d1a30">
+  <div class="dim2" style="margin-bottom:4px">把下面这句丢给你的 agent（点字全选/点按钮复制）：</div>
+  <div style="font-size:12px;color:#e8f4ff;user-select:all;cursor:text">${t}</div>
+  <button onclick="copyAgent(this.previousElementSibling.textContent, this)" style="margin-top:6px;background:#123049;border:1px solid #22d3ee;color:#22d3ee;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:11px">📋 复制给 agent</button></div>`; }
+function agentForNode(d, cloneInfo){
+  if (d.status === "orphan") return AG(`项目里 ${d.full} 没有任何文件引用它（零引用孤儿）。请确认它是不是被迭代掉的旧代码：是就删除它；若还有用，告诉我它本该被谁引用，并接上引用。`);
+  if (d.status === "dead") return AG(`项目里 ${d.full} 只被已经死掉的代码引用（传递死码）。请顺着引用链确认后把这条死链一并删除；若它其实是入口（反射/字符串路由），告诉我并做标注。`);
+  if (cloneInfo) return AG(`${d.full} 处于克隆现场（${cloneInfo}）。请查看右栏对应威胁，把重复逻辑抽成公共件后让双方调用。`);
+  return AG(`请用一句话说明 ${d.full} 的职责（回答将标注到项目地图上）；如果它放错了板块，也请指出该挪去哪。`);
+}
 function clearFocus(){ cy.elements().removeClass("dimmed focusN focusE"); infoBox.style.display = "none";
   cy.animate({ fit:{ eles: cy.elements(), padding: 50 } }, { duration: 400 }); }
 document.addEventListener("keydown", e => { if (e.key === "Escape") clearFocus(); });
@@ -143,7 +158,8 @@ cy.on("tap", "node", e => {
     showInfo(`<h3>板块 ${n.data("label")}</h3>
       <div class="row">${kids.length} 个文件 · 上游入口有 ${kids.filter(k=>k.connectedEdges().length).length} 个有连线</div>
       <div class="dim2">${list}</div>
-      <div class="hint">这板块"是干嘛的"——一句话注释是池1结构语义层的事，现在还答不了</div>`);
+      <div class="hint">图答不了"是干嘛的"——把问题递给你的 agent，他的回答就是地图的标注</div>
+      ${AG(`请用一句话概括板块 ${n.data("label")} 的职责（将标注到项目地图）；并检查这 ${kids.length} 个文件里有没有放错板块的，指出该挪去哪。`)}`);
     return;
   }
   // 普通文件：聚焦它和邻居
@@ -158,8 +174,8 @@ cy.on("tap", "node", e => {
     <div class="row">状态: ${STATUS_CN[n.data("status")]} · ${n.data("lines")} 行</div>
     ${cloneInfo?`<div class="row" style="color:#f59e0b">⚠️ 参与克隆: ${cloneInfo} → 右栏点威胁定位</div>`:""}
     <div class="row">↑ 被谁引用 (${ins.length}): <span class="dim2">${ins.map(x=>x.split("/").pop()).join(", ")||"—"}</span></div>
-    <div class="row">↓ 引用了谁 (${outs.length}): <span class="dim2">${outs.map(x=>x.split("/").pop()).join(", ")||"—"}</span></div>`);
-});
+    <div class="row">↓ 引用了谁 (${outs.length}): <span class="dim2">${outs.map(x=>x.split("/").pop()).join(", ")||"—"}</span></div>
+    ${agentForNode(n.data(), cloneInfo)}`);});
 
 // ---- 右栏威胁：按文件去重 + 聚焦模式 ----
 document.getElementById("clusters").innerHTML = F.clones_human.map((c,i)=>{
@@ -175,16 +191,14 @@ document.querySelectorAll(".cluster").forEach(el => el.addEventListener("click",
   const sel = cy.nodes().filter(n => files.includes(n.id()) && !n.data("mod"));
   cy.elements().addClass("dimmed");
   sel.removeClass("dimmed").addClass("focusN");
+  const ranges = Object.entries(byFile).map(([k,[a,b]]) => `${k}:${a}–${b}`).join("、");
   showInfo(`<h3>克隆现场</h3>
-    <div class="row">${files.length>1?"跨文件重复 → 让 agent 合成一个公共件":"同文件抄自己 → 让 agent 提成方法"}</div>
-    <div class="dim2">${Object.keys(byFileOf(files)).map(k=>k+":"+byFileOf(files)[k]).join("<br>")}</div>
-    <div class="hint">动不动手、怎么合，归你和 agent——本图只指认现场</div>`);
+    <div class="row">${files.length>1?"跨文件重复——两边长得一模一样":"同一文件里抄了自己多遍"}</div>
+    <div class="dim2">${ranges}</div>
+    <div class="hint">动不动手、怎么合，归你和 agent——本图只指认现场</div>
+    ${AG(`项目里 ${Object.keys(byFile).join(" 与 ")} 存在 ${c.span} 行逐字相同的代码。请把这段重复逻辑抽成一个公共函数（放在双方都合理的板块里），所有调用方改为调用它，行为保持完全不变；改完跑一遍现有测试确认没变坏。`)}`);
   cy.animate({ fit:{ eles: sel, padding: 160 } }, { duration: 600 });
 }));
-function byFileOf(files){ const m = {};
-  F.clones_human.forEach(c => c.members.forEach(x => { if (files.includes(x.file))
-    m[x.file.split("/").slice(-2).join("/")+":"+x.start+"–"+x.end] = 1; }));
-  return m; }
 // ---- 板块体量 ----
 const groups = {}; G.nodes.forEach(n=>{ const g=dirOf(n.id);
   groups[g]=groups[g]||{c:0,l:0}; groups[g].c++; groups[g].l+=n.lines; });
