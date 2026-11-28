@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>__TITLE__</title>
+<script src="https://unpkg.com/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
+<style>
+  :root { --bg:#0f1115; --panel:#171a21; --line:#2a2f3a; --fg:#d7dce4; --dim:#8a93a5; }
+  * { box-sizing:border-box; margin:0; }
+  body { background:var(--bg); color:var(--fg); font:13px/1.6 "Segoe UI",system-ui,sans-serif; display:flex; height:100vh; }
+  #map { flex:1; }
+  #side { width:420px; background:var(--panel); border-left:1px solid var(--line); overflow-y:auto; padding:16px; }
+  h1 { font-size:16px; } h2 { font-size:13px; margin:18px 0 6px; color:#e8b45a; }
+  .num { font-size:26px; font-weight:600; }
+  .grid { display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; margin:10px 0; }
+  .card { background:#1d212b; border:1px solid var(--line); border-radius:8px; padding:8px; text-align:center; }
+  .card small { color:var(--dim); display:block; }
+  .legend { margin:8px 0; color:var(--dim); }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin:0 4px 0 10px; }
+  ul { padding-left:18px; } li { margin:3px 0; word-break:break-all; }
+  li .p { color:var(--dim); }
+  .bad { color:#ff7b72; } .warn { color:#e8b45a; } .ok { color:#7ee787; }
+  .clone { background:#1d212b; border:1px solid var(--line); border-radius:8px; padding:8px; margin:6px 0; }
+  .clone b { color:#e8b45a; }
+  #tip { position:fixed; pointer-events:none; background:#000c; padding:6px 10px; border-radius:6px; font-size:12px; display:none; z-index:9; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="side">
+  <h1>__TITLE__ <small style="color:var(--dim)">vibe-lens v0.1</small></h1>
+  <div class="grid">
+    <div class="card"><span class="num" id="n-total">-</span><small>Dart 文件</small></div>
+    <div class="card"><span class="num bad" id="n-dead">-</span><small>死码候选</small></div>
+    <div class="card"><span class="num warn" id="n-clone">-</span><small>克隆簇</small></div>
+  </div>
+  <div class="legend">
+    <span class="dot" style="background:#7ee787"></span>入口
+    <span class="dot" style="background:#5b7fbf"></span>活代码
+    <span class="dot" style="background:#e5534b"></span>零引用孤儿
+    <span class="dot" style="background:#e8825a"></span>传递死码
+    <span class="dot" style="background:#d8a834"></span>仅测试引用
+    <span class="dot" style="background:transparent;border:2px solid #e8b45a"></span>参与克隆
+  </div>
+  <h2>零引用孤儿（最强信号）</h2>
+  <ul id="l-orphan"></ul>
+  <h2>传递死码（只被死码/测试引用）</h2>
+  <ul id="l-dead"></ul>
+  <h2>克隆簇（≥8 行逐字相同）</h2>
+  <div id="l-clone"></div>
+  <h2>dart analyze：unused 警告</h2>
+  <div id="l-an"></div>
+</div>
+<div id="tip"></div>
+<script>
+const G = __DATA__;
+const F = __FINDINGS__;
+const COLORS = { entry:"#7ee787", ok:"#5b7fbf", orphan:"#e5534b", dead:"#e8825a", testonly:"#d8a834" };
+const cloneFiles = new Set();
+(F.clones_human||[]).forEach(c => c.members.forEach(m => cloneFiles.add(m.file)));
+const el = (id) => document.getElementById(id);
+el("n-total").textContent = F.totals.dart_files;
+el("n-dead").textContent  = F.totals.orphans + F.totals.transitive_dead;
+el("n-clone").textContent = (F.clones_human||[]).length;
+
+const lis = (arr, cls) => arr.map(x => `<li class="${cls}">${x}</li>`).join("") || "<li class='p'>无 ✅</li>";
+el("l-orphan").innerHTML = lis(F.orphans||[], "bad");
+el("l-dead").innerHTML = lis((F.transitive_dead||[]).map(d =>
+  `${d.file}<br><span class="p">└ 被谁引用: ${d.referenced_by.join(", ")}</span>`), "warn");
+
+el("l-clone").innerHTML = (F.clones_human||[]).slice(0,10).map(c => {
+  const byFile = {};
+  c.members.forEach(m => {
+    const k = m.file.split("/").slice(-2).join("/");
+    (byFile[k] = byFile[k] || [Infinity, 0]);
+    byFile[k][0] = Math.min(byFile[k][0], m.start);
+    byFile[k][1] = Math.max(byFile[k][1], m.end);
+  });
+  return `<div class="clone"><b>${c.span} 行</b> ${c.cross_file?"跨文件":"同文件"}重复
+   ${Object.entries(byFile).map(([k,[a,b]])=>`<br>└ ${k}:${a}–${b}`).join("")}</div>`;
+}).join("") || "<div class='p'>无 ✅</div>";
+
+el("l-an").innerHTML = F.analyzer_error ? `<span class="warn">${F.analyzer_error}</span>`
+  : (F.analyzer_unused||[]).length ? `<ul>${F.analyzer_unused.map(w =>
+      `<li class="warn">${w.file.split(/[\\/]/).pop()}:${w.line} <span class="p">${w.message}</span></li>`).join("")}</ul>`
+    : "<div class='p'>无 ✅</div>";
+
+const elems = G.nodes.map(n => ({ data: {
+  id: n.id, label: n.id.split("/").pop(), full: n.id,
+  lines: n.lines, status: n.status, clone: cloneFiles.has(n.id) } }));
+const cy = cytoscape({ container: el("map"),
+  elements: elems.concat(G.edges.map(e => ({ data: { source: e.source, target: e.target } }))),
+  style: [
+    { selector:"node", style: {
+      "background-color": (n)=>COLORS[n.data("status")] || "#5b7fbf",
+      width: (n)=>Math.max(10,Math.min(44,Math.sqrt(n.data("lines"))*2.4)),
+      height: (n)=>Math.max(10,Math.min(44,Math.sqrt(n.data("lines"))*2.4)),
+      label: (n)=>n.data("label"), "font-size": 7, color: "#8a93a5",
+      "border-width": (n)=>n.data("clone")?2:0, "border-color": "#e8b45a" } },
+    { selector:"edge", style: { width:1, "line-color":"#2a2f3a", "curve-style":"haystack", "haystack-radius":0 } },
+  ],
+  layout: { name:"cose", animate:false, padding:30, nodeOverlap:8, idealEdgeLength:60 },
+});
+const tip = el("tip");
+cy.on("mouseover","node",e=>{ const d=e.target.data();
+  tip.style.display="block"; tip.innerHTML=`${d.full}<br><span class="p">${d.lines} 行 · ${d.status}${d.clone?" · 参与克隆":""}</span>`;
+  tip.style.left=(e.originalEvent.clientX+14)+"px"; tip.style.top=(e.originalEvent.clientY+14)+"px"; });
+cy.on("mouseout", ()=> tip.style.display="none");
+</script>
+</body>
+</html>

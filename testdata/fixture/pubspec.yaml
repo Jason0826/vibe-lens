@@ -1,0 +1,4 @@
+name: fixture_app
+description: "vibe-lens 自检夹具：故意含 1 个孤儿文件 + 1 对克隆。改动此包必须同步改 test/self_check.py 的期望值（判据与代码同源，规则 45）。"
+environment:
+  sdk: ">=3.0.0 <4.0.0"
