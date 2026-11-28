@@ -12,6 +12,7 @@ python src/vibe_lens.py --repo <路径> --no-analyze   # 跳过 dart analyze（�
 ```
 
 对目标仓库**只读**；产物（沙盘 HTML + findings.json + graph.json）都写在 vibe-lens 自己家。
+沙盘脸两份：产品版 `src/template.html`（v0.1 形状）与**已定型的新脸** `src/faces/face_b2_hud.html`（板块拼盘/聚焦/问题单，配 `#selftest` 可自动验交互）；A/C 是三胞胎实验里被否掉的候选档案。
 
 ## 产出怎么读
 
@@ -153,6 +154,7 @@ python src/vibe_lens.py --repo <路径> --no-analyze   # 跳过 dart analyze（�
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
 | v0.1 | 多仓库参数化 + 夹具自检（变异验证过）+ AGENTS.md 治理 + koi 基线（64 全可达/0 死码/5 克隆簇/23s） | ✅ 2026-11-28（`379e44e`） |
+| 沙盘脸 v0.2 | **B2 HUD 定型**：板块拼盘布局 / 聚焦与三出口归途 / 卡片自带"给 agent 的问题单" / 视觉抛光（圆形光晕、毛玻璃、暗角）。工艺与交互全经用户逐轮验收 | ✅ 2026-11-28（`379e44e…912e98b`，脸在 `src/faces/face_b2_hud.html`；**产品模板 `template.html` 还是 v0.1 版，升格为下一小件**） |
 
 ## 自检
 
