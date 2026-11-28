@@ -60,13 +60,14 @@
   悬停连线高亮 · 点威胁清单定位
 </div>
 <script>
-const G = __DATA__, F = __FINDINGS__;
+const G = __DATA__, F = __FINDINGS__, STAMP = __STAMP__;
+window.addEventListener("error", e => { const d = document.createElement("div"); d.style.cssText = "position:fixed;top:0;left:0;right:0;background:#7f1d1d;color:#fff;padding:10px;z-index:9999;font:13px monospace"; d.textContent = "页面脚本运行时错误: " + e.message; document.body.appendChild(d); });
 if (typeof cytoscape === "undefined") {
   document.body.innerHTML = '<div style="padding:40px;font:16px sans-serif;color:#ef4444">地图库没加载出来（vendor/cytoscape.min.js 丢失）——这不是数据问题，是库文件丢了</div>';
   throw new Error("cytoscape missing");
 }
 // ---- 快照身份 ----
-document.getElementById("stamp").textContent = "快照 " + JSON.parse('__STAMP__').built + " · " + F.repo.split("\\").pop();
+document.getElementById("stamp").textContent = "快照 " + STAMP.built + " · " + F.repo.split("\\").pop();
 // ---- 数字滚动 ----
 function count(el, to){ let s=null; const t0=performance.now();
   const step=(ts)=>{ if(!s)s=ts; const p=Math.min(1,(ts-s)/900);

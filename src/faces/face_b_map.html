@@ -35,10 +35,11 @@
   点节点看详情 · 背景区块 = 项目分区
 </div>
 <script>
-const G = __DATA__, F = __FINDINGS__;
+const G = __DATA__, F = __FINDINGS__, STAMP = __STAMP__;
+window.addEventListener("error", e => { const d = document.createElement("div"); d.style.cssText = "position:fixed;top:0;left:0;right:0;background:#7f1d1d;color:#fff;padding:10px;z-index:9999;font:13px monospace"; d.textContent = "页面脚本运行时错误: " + e.message; document.body.appendChild(d); });
 const t = F.totals;
 document.getElementById("n1").textContent = t.dart_files + " 文件 · 零死码 · " + F.clones_human.length + " 克隆簇";
-document.getElementById("stamp").textContent = "快照 " + JSON.parse('__STAMP__').built;
+document.getElementById("stamp").textContent = "快照 " + STAMP.built;
 
 const cloneFiles = new Set();
 F.clones_human.forEach(c => c.members.forEach(m => cloneFiles.add(m.file)));

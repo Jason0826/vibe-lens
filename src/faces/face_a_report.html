@@ -36,10 +36,12 @@
 <h2>结构速览（每块多少文件 · 多少行）</h2>
 <div id="struct"></div>
 
-<div class="foot">三胞胎之 <b>A · 体检报告式</b>——主张：先看数字和清单，图是次要的。<br>数据快照 __STAMP__ · vibe-lens 三胞胎实验</div>
+<div class="foot">三胞胎之 <b>A · 体检报告式</b>——主张：先看数字和清单，图是次要的。<br>数据快照 <span id="foot-stamp"></span> · vibe-lens 三胞胎实验</div>
 <script>
-const G = __DATA__, F = __FINDINGS__;
-document.getElementById("stamp").textContent = "受检仓库: " + F.repo + " · 报告时间见页脚 · 快照身份 " + JSON.parse('__STAMP__').built;
+const G = __DATA__, F = __FINDINGS__, STAMP = __STAMP__;
+window.addEventListener("error", e => { const d = document.createElement("div"); d.style.cssText = "position:fixed;top:0;left:0;right:0;background:#7f1d1d;color:#fff;padding:10px;z-index:9999;font:13px monospace"; d.textContent = "页面脚本运行时错误: " + e.message; document.body.appendChild(d); });
+document.getElementById("stamp").textContent = "受检仓库: " + F.repo + " · 报告时间见页脚 · 快照身份 " + STAMP.built;
+document.getElementById("foot-stamp").textContent = STAMP.built;
 const t = F.totals;
 const cards = [
   [t.dart_files, "Dart 文件", "#1a1d23"],

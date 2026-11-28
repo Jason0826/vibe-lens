@@ -42,11 +42,13 @@
 <h2>编 辑 部 提 醒</h2>
 <div class="next" id="next"></div>
 
-<div class="foot">三胞胎之 <b>C · 晨报式</b>——主张：你要的不是数据，是有人把数据讲成故事。<br>数据快照 __STAMP__ · 本报一切结论可在 findings.json 复算</div>
+<div class="foot">三胞胎之 <b>C · 晨报式</b>——主张：你要的不是数据，是有人把数据讲成故事。<br>数据快照 <span id="foot-stamp"></span> · 本报一切结论可在 findings.json 复算</div>
 <script>
-const G = __DATA__, F = __FINDINGS__;
+const G = __DATA__, F = __FINDINGS__, STAMP = __STAMP__;
+window.addEventListener("error", e => { const d = document.createElement("div"); d.style.cssText = "position:fixed;top:0;left:0;right:0;background:#7f1d1d;color:#fff;padding:10px;z-index:9999;font:13px monospace"; d.textContent = "页面脚本运行时错误: " + e.message; document.body.appendChild(d); });
 const t = F.totals;
-document.getElementById("stamp").textContent = JSON.parse('__STAMP__').built;
+document.getElementById("stamp").textContent = STAMP.built;
+document.getElementById("foot-stamp").textContent = STAMP.built;
 
 const n = F.clones_human.length;
 document.getElementById("headline").textContent =
