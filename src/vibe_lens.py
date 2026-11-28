@@ -10,7 +10,7 @@ vibe-lens — vibe coder 的代码体检仪：死代码候选 + 克隆簇 + 全�
 
 v0.1 支持 Dart/Flutter 包（pubspec.yaml + lib/）；Java/TS 在路上（ROADMAP）。
 """
-import argparse, hashlib, json, re, subprocess, sys
+import argparse, hashlib, json, re, subprocess, sys, datetime
 from pathlib import Path
 from collections import defaultdict, deque
 
@@ -259,6 +259,7 @@ def scan(repo: Path, out_dir: Path, analyze: bool):
         "clones_generated_count": sum(p["clones_generated_count"] for p in packages),
         "analyzer_unused": [w for p in packages for w in (p["analyzer_unused"] or [])],
         "analyzer_error": next((p["analyzer_error"] for p in packages if p["analyzer_error"]), None),
+        "analyzer_ran": analyze,   # 边界规则20：没跑 analyze 时报告必须说"没跑"，不许冒充"无警告"
         "per_package": [{k: p[k] for k in ("name", "root", "totals", "analyzer_error")} for p in packages],
     }
 
@@ -270,9 +271,12 @@ def scan(repo: Path, out_dir: Path, analyze: bool):
     (out_dir / "findings.json").write_text(json.dumps(findings, ensure_ascii=False, indent=1), encoding="utf-8")
 
     tpl = (Path(__file__).resolve().parent / "template.html").read_text(encoding="utf-8")
+    stamp = json.dumps({"built": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
+                        "repo": str(repo)}, ensure_ascii=False)
     html = (tpl.replace("__DATA__", json.dumps(graph, ensure_ascii=False))
                .replace("__FINDINGS__", json.dumps(findings, ensure_ascii=False))
-               .replace("__TITLE__", f"{repo.name} 代码沙盘"))
+               .replace("__TITLE__", f"{repo.name} 代码沙盘")
+               .replace("__STAMP__", stamp))
     (out_dir / f"{repo.name}-map.html").write_text(html, encoding="utf-8")
     findings["_gate"] = js_gate(out_dir / f"{repo.name}-map.html")
     return findings

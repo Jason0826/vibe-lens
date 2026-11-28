@@ -5,107 +5,262 @@
 <title>__TITLE__</title>
 <script src="../../vendor/cytoscape.min.js"></script>
 <style>
-  :root { --bg:#0f1115; --panel:#171a21; --line:#2a2f3a; --fg:#d7dce4; --dim:#8a93a5; }
+  :root { --bg:#05080f; --panel:#0a1220; --cyan:#22d3ee; --dim:#5b6b85; --amber:#f59e0b; --red:#ef4444; --green:#34d399; --line:#12203a; }
   * { box-sizing:border-box; margin:0; }
-  body { background:var(--bg); color:var(--fg); font:13px/1.6 "Segoe UI",system-ui,sans-serif; display:flex; height:100vh; }
+  body { background:var(--bg); color:#c8d6e8; font:13.5px/1.65 "Segoe UI","Microsoft YaHei",system-ui,sans-serif; height:100vh; display:flex; flex-direction:column; overflow:hidden;
+         background-image:linear-gradient(#0a1424 1px,transparent 1px),linear-gradient(90deg,#0a1424 1px,transparent 1px); background-size:28px 28px; }
+  body::after { content:""; position:fixed; inset:0; pointer-events:none; z-index:1;
+                background:radial-gradient(ellipse at 50% 38%, transparent 55%, #00000090 100%); }
+  #head { display:flex; align-items:baseline; gap:20px; padding:9px 20px; background:var(--panel); border-bottom:1px solid var(--cyan); box-shadow:0 0 18px #22d3ee33; }
+  #head h1 { font-size:15px; letter-spacing:3px; color:var(--cyan); text-shadow:0 0 12px #22d3ee88; }
+  .stat { font-size:12px; color:var(--dim); } .stat b { font-size:19px; color:#e8f4ff; margin-left:6px; background:#12233d; padding:2px 10px; border-radius:11px; border:1px solid #22d3ee22; }
+  .stat b.warn { color:var(--amber); } .stat b.ok { color:var(--green); }
+  #head .stamp { margin-left:auto; color:var(--dim); font-size:11px; letter-spacing:1px; }
+  #main { flex:1; display:flex; min-height:0; position:relative; }
   #map { flex:1; }
-  #side { width:420px; background:var(--panel); border-left:1px solid var(--line); overflow-y:auto; padding:16px; }
-  h1 { font-size:16px; } h2 { font-size:13px; margin:18px 0 6px; color:#e8b45a; }
-  .num { font-size:26px; font-weight:600; }
-  .grid { display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; margin:10px 0; }
-  .card { background:#1d212b; border:1px solid var(--line); border-radius:8px; padding:8px; text-align:center; }
-  .card small { color:var(--dim); display:block; }
-  .legend { margin:8px 0; color:var(--dim); }
-  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin:0 4px 0 10px; }
-  ul { padding-left:18px; } li { margin:3px 0; word-break:break-all; }
-  li .p { color:var(--dim); }
-  .bad { color:#ff7b72; } .warn { color:#e8b45a; } .ok { color:#7ee787; }
-  .clone { background:#1d212b; border:1px solid var(--line); border-radius:8px; padding:8px; margin:6px 0; }
-  .clone b { color:#e8b45a; }
-  #tip { position:fixed; pointer-events:none; background:#000c; padding:6px 10px; border-radius:6px; font-size:12px; display:none; z-index:9; }
+  #rail { width:330px; background:var(--panel); border-left:1px solid var(--line); padding:12px; overflow-y:auto; }
+  #rail h2 { font-size:12px; letter-spacing:2px; color:var(--cyan); margin:12px 0 8px; }
+  .cluster { border:1px solid var(--line); border-radius:8px; padding:9px 11px; margin:6px 0; cursor:pointer; transition:all .18s ease; }
+  .cluster:hover { border-color:var(--amber); background:#f59e0b14; transform:translateX(-3px); box-shadow:0 4px 16px #0009; }
+  .cluster b { color:var(--amber); font-size:12px; } .cluster .loc { color:var(--dim); font-size:11px; display:block; }
+  .bars { margin:6px 0; } .brow { display:flex; align-items:center; margin:4px 0; font-size:11px; }
+  .brow .nm { width:105px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .brow .tr { flex:1; background:#0d1a30; height:12px; border-radius:2px; overflow:hidden; }
+  .brow .fl { height:100%; background:linear-gradient(90deg,#164e63,var(--cyan)); width:0; transition:width 1.2s cubic-bezier(.2,.8,.2,1); }
+  .brow .ct { width:76px; text-align:right; color:var(--dim); }
+  .legend { padding:5px 20px; font-size:11px; color:var(--dim); background:var(--panel); border-top:1px solid var(--line); }
+  .legend .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin:0 4px 0 12px; }
+  #info { position:fixed; left:14px; bottom:40px; width:430px; max-height:45vh; overflow-y:auto; background:#0b1420e8; backdrop-filter:blur(8px); border:1px solid #22d3ee55;
+          border-radius:10px; padding:12px 14px; display:none; box-shadow:0 10px 34px #000c, 0 0 0 1px #22d3ee18; z-index:50; }
+  #info h3 { font-size:13px; color:#7ff0ff; word-break:break-all; margin-bottom:6px; font-family:"Segoe UI","Microsoft YaHei",sans-serif; }
+  #info .row { font-size:12px; margin:3px 0; } #info .dim2 { color:var(--dim); font-size:11px; word-break:break-all; }
+  #info .x { float:right; cursor:pointer; color:var(--dim); } #info .x:hover { color:#fff; }
+  .hint { color:var(--dim); font-size:11px; margin-top:6px; }
 </style>
 </head>
 <body>
-<div id="map"></div>
-<div id="side">
-  <h1>__TITLE__ <small style="color:var(--dim)">vibe-lens v0.1</small></h1>
-  <div class="grid">
-    <div class="card"><span class="num" id="n-total">-</span><small>Dart 文件</small></div>
-    <div class="card"><span class="num bad" id="n-dead">-</span><small>死码候选</small></div>
-    <div class="card"><span class="num warn" id="n-clone">-</span><small>克隆簇</small></div>
-  </div>
-  <div class="legend">
-    <span class="dot" style="background:#7ee787"></span>入口
-    <span class="dot" style="background:#5b7fbf"></span>活代码
-    <span class="dot" style="background:#e5534b"></span>零引用孤儿
-    <span class="dot" style="background:#e8825a"></span>传递死码
-    <span class="dot" style="background:#d8a834"></span>仅测试引用
-    <span class="dot" style="background:transparent;border:2px solid #e8b45a"></span>参与克隆
-  </div>
-  <h2>零引用孤儿（最强信号）</h2>
-  <ul id="l-orphan"></ul>
-  <h2>传递死码（只被死码/测试引用）</h2>
-  <ul id="l-dead"></ul>
-  <h2>克隆簇（≥8 行逐字相同）</h2>
-  <div id="l-clone"></div>
-  <h2>dart analyze：unused 警告</h2>
-  <div id="l-an"></div>
+<div id="head">
+  <h1>__TITLE__</h1>
+  <span class="stat">文件<b id="c1" class="ok">0</b></span>
+  <span class="stat">可达<b id="c2" class="ok">0</b></span>
+  <span class="stat">克隆簇<b id="c3" class="warn">0</b></span>
+  <span class="stat">死码<b id="c4" class="warn">0</b></span>
+  <span class="stamp" id="stamp"></span>
 </div>
-<div id="tip"></div>
+<div id="main">
+  <div id="map"></div>
+  <div id="reset" style="position:fixed;right:346px;bottom:42px;background:#0a1220f2;border:1px solid var(--cyan);border-radius:6px;padding:6px 14px;cursor:pointer;color:#22d3ee;font-size:12px;z-index:60" onclick="clearFocus()">⤢ 回主视图</div>
+  <div id="info"><span class="x" onclick="clearFocus()">✕</span><div id="info-body"></div></div>
+  <div id="rail">
+    <h2>▍威胁清单（点它 → 全图变暗只亮现场）</h2>
+    <div id="clusters"></div>
+    <h2>▍死码与黄色候选（点它 → 定位+问题单）</h2>
+    <div id="deads"></div>
+    <h2>▍analyzer 眼线（dart analyze 独立举报）</h2>
+    <div id="ans"></div>
+    <h2>▍板块体量</h2>
+    <div class="bars" id="bars"></div>
+    <div class="hint">点节点=聚焦看它 · 回主视图的三个出口: 点空白 / 按 Esc / 右下「⤢ 回主视图」按钮</div>
+  </div>
+</div>
+<div class="legend">
+  <b>填充色 = 死活</b>：<span class="dot" style="background:#7ee787"></span>入口
+  <span class="dot" style="background:#3b6ea5"></span>活
+  <span class="dot" style="background:#e5534b"></span>死码候选
+  <span class="dot" style="background:#d8a834"></span>仅测试引用
+  <span class="dot" style="background:transparent;border:2px solid #f59e0b;width:6px;height:6px"></span><b>橙圈 = 参与克隆</b>（可与死码叠加：红点+橙圈 = 既死又在被抄）· 框=板块 · 线=import
+</div>
 <script>
-const G = __DATA__;
-const F = __FINDINGS__;
-const COLORS = { entry:"#7ee787", ok:"#5b7fbf", orphan:"#e5534b", dead:"#e8825a", testonly:"#d8a834" };
-const cloneFiles = new Set();
-(F.clones_human||[]).forEach(c => c.members.forEach(m => cloneFiles.add(m.file)));
-const el = (id) => document.getElementById(id);
-el("n-total").textContent = F.totals.dart_files;
-el("n-dead").textContent  = F.totals.orphans + F.totals.transitive_dead;
-el("n-clone").textContent = (F.clones_human||[]).length;
+const G = __DATA__, F = __FINDINGS__, STAMP = __STAMP__;
+window.addEventListener("error", e => { const d = document.createElement("div"); d.style.cssText = "position:fixed;top:0;left:0;right:0;background:#7f1d1d;color:#fff;padding:10px;z-index:9999;font:13px monospace"; d.textContent = "页面脚本运行时错误: " + e.message; document.body.appendChild(d); });
+document.getElementById("stamp").textContent = "快照 " + STAMP.built + " · " + F.repo.split(/[\\/]/).pop();
+function count(el, to){ let s=null; const t0=performance.now();
+  const step=(ts)=>{ if(!s)s=ts; const p=Math.min(1,(ts-s)/900);
+    el.textContent=Math.round(to*(1-Math.pow(1-p,3))); if(p<1)requestAnimationFrame(step); };
+  requestAnimationFrame(step); }
+count(document.getElementById("c1"), F.totals.dart_files);
+count(document.getElementById("c2"), F.totals.reachable_from_main);
+count(document.getElementById("c3"), F.clones_human.length);
+count(document.getElementById("c4"), F.totals.orphans + F.totals.transitive_dead);
 
-const lis = (arr, cls) => arr.map(x => `<li class="${cls}">${x}</li>`).join("") || "<li class='p'>无 ✅</li>";
-el("l-orphan").innerHTML = lis(F.orphans||[], "bad");
-el("l-dead").innerHTML = lis((F.transitive_dead||[]).map(d =>
-  `${d.file}<br><span class="p">└ 被谁引用: ${d.referenced_by.join(", ")}</span>`), "warn");
+// ---- 层次辅助：谁连谁（信息卡用）----
+const adj = {}, radj = {};
+G.edges.forEach(e => { (adj[e.source] = adj[e.source]||[]).push(e.target); (radj[e.target] = radj[e.target]||[]).push(e.source); });
+const dirOf = id => { const p = id.split("/").slice(0,-1).join("/"); return p.replace(/^ui\/lib\/(src\/)?/, "").replace(/^lib\//, "") || "/"; };
 
-el("l-clone").innerHTML = (F.clones_human||[]).slice(0,10).map(c => {
-  const byFile = {};
-  c.members.forEach(m => {
-    const k = m.file.split("/").slice(-2).join("/");
-    (byFile[k] = byFile[k] || [Infinity, 0]);
-    byFile[k][0] = Math.min(byFile[k][0], m.start);
-    byFile[k][1] = Math.max(byFile[k][1], m.end);
-  });
-  return `<div class="clone"><b>${c.span} 行</b> ${c.cross_file?"跨文件":"同文件"}重复
-   ${Object.entries(byFile).map(([k,[a,b]])=>`<br>└ ${k}:${a}–${b}`).join("")}</div>`;
-}).join("") || "<div class='p'>无 ✅</div>";
-
-el("l-an").innerHTML = F.analyzer_error ? `<span class="warn">${F.analyzer_error}</span>`
-  : (F.analyzer_unused||[]).length ? `<ul>${F.analyzer_unused.map(w =>
-      `<li class="warn">${w.file.split(/[\\/]/).pop()}:${w.line} <span class="p">${w.message}</span></li>`).join("")}</ul>`
-    : "<div class='p'>无 ✅</div>";
-
-const elems = G.nodes.map(n => ({ data: {
-  id: n.id, label: n.id.split("/").pop(), full: n.id,
-  lines: n.lines, status: n.status, clone: cloneFiles.has(n.id) } }));
-const cy = cytoscape({ container: el("map"),
-  elements: elems.concat(G.edges.map(e => ({ data: { source: e.source, target: e.target } }))),
-  style: [
-    { selector:"node", style: {
-      "background-color": (n)=>COLORS[n.data("status")] || "#5b7fbf",
-      width: (n)=>Math.max(10,Math.min(44,Math.sqrt(n.data("lines"))*2.4)),
-      height: (n)=>Math.max(10,Math.min(44,Math.sqrt(n.data("lines"))*2.4)),
-      label: (n)=>n.data("label"), "font-size": 7, color: "#8a93a5",
-      "border-width": (n)=>n.data("clone")?2:0, "border-color": "#e8b45a" } },
-    { selector:"edge", style: { width:1, "line-color":"#2a2f3a", "curve-style":"haystack", "haystack-radius":0 } },
-  ],
-  layout: { name:"cose", animate:false, padding:30, nodeOverlap:8, idealEdgeLength:60 },
+// ---- 布局：板块拼盘——模块 = 框，文件住框里（回答"分几块"）----
+const pos = {}, parents = {}, mods = {};
+G.nodes.forEach(n => { const d = dirOf(n.id); (mods[d] = mods[d]||[]).push(n); parents[d] = true; });
+const keys = Object.keys(mods).sort((a,b) => {
+  if (a === "/") return -1; if (b === "/") return 1;
+  return mods[b].length - mods[a].length; });
+const MCOLS = 3, MW = 620, MH = 320;
+keys.forEach((k, idx) => {
+  const gx = 130 + (idx % MCOLS) * MW, gy = 150 + Math.floor(idx / MCOLS) * MH;
+  const ns = mods[k].sort((a,b)=>a.id.localeCompare(b.id));
+  ns.forEach((n,i) => { pos[n.id] = { x: gx + (i%2)*250, y: gy + Math.floor(i/2)*56 }; });
 });
-const tip = el("tip");
-cy.on("mouseover","node",e=>{ const d=e.target.data();
-  tip.style.display="block"; tip.innerHTML=`${d.full}<br><span class="p">${d.lines} 行 · ${d.status}${d.clone?" · 参与克隆":""}</span>`;
-  tip.style.left=(e.originalEvent.clientX+14)+"px"; tip.style.top=(e.originalEvent.clientY+14)+"px"; });
-cy.on("mouseout", ()=> tip.style.display="none");
+const cloneFiles = new Set();
+F.clones_human.forEach(c => c.members.forEach(m => cloneFiles.add(m.file)));
+const els = G.nodes.map(n => ({ group:"nodes", selectable:false, data:{ id:n.id, label:n.id.split("/").pop(),
+  full:n.id, lines:n.lines, status:n.status, clone:cloneFiles.has(n.id), dir:dirOf(n.id), parent:"M|"+dirOf(n.id) }, position:pos[n.id] }));
+Object.keys(parents).forEach(d => els.push({ group:"nodes", selectable:false,
+  data:{ id:"M|"+d, label:d, mod:true } }));
+const cy = cytoscape({ container: document.getElementById("map"),
+  elements: els.concat(G.edges.map(e => ({ group:"edges", data:{ source:e.source, target:e.target } }))),
+  wheelSensitivity:0.2,
+  style:[
+    { selector:"node", style:{
+      "background-color":(n)=>n.data("mod")?"#0e1a2e":(n.data("status")==="entry"?"#34d399":n.data("status")==="orphan"?"#ef4444":n.data("status")==="dead"?"#fb923c":n.data("status")==="testonly"?"#d8a834":"#4a7dbd"),
+      "background-opacity":0.95,
+      width:(n)=>n.data("mod")?1:Math.max(16,Math.min(34,Math.sqrt(n.data("lines"))*2.3)),
+      height:(n)=>n.data("mod")?1:Math.max(16,Math.min(34,Math.sqrt(n.data("lines"))*2.3)),
+      label:(n)=>n.data("label"), "font-size":(n)=>n.data("mod")?12:8.5,
+      "min-zoomed-font-size":9,
+      color:(n)=>n.data("mod")?"#e8b45a":"#9db4d0", "text-valign":(n)=>n.data("mod")?"top":"bottom", "text-margin-y":3,
+      "border-width":(n)=>n.data("mod")?1.2:(n.data("clone")?2.5:(n.data("status")==="entry"?1.5:0.8)),
+      "border-color":(n)=>n.data("clone")?"#f59e0b":"#22d3ee55",
+      "underlay-color":(n)=>n.data("clone")?"#f59e0b":"transparent",
+      "underlay-opacity":(n)=>n.data("clone")?0.3:0,
+      "underlay-padding":(n)=>n.data("clone")?7:0,
+      "border-style":(n)=>n.data("mod")?"dashed":"solid",
+      "shape":(n)=>n.data("mod")?"round-rectangle":"ellipse", "padding-relative":0.3 } },
+    { selector:"edge", style:{ width:1.7, "line-color":"rgba(56,189,248,0.45)", "curve-style":"bezier",
+      "target-arrow-shape":"vee", "target-arrow-color":"rgba(56,189,248,0.7)", "arrow-scale":0.8 } },
+    { selector:".dimmed", style:{ opacity:0.12 } },
+    { selector:"node.focusN", style:{ "border-width":2.5, "border-color":"#ffe9b0", "background-color":"#f59e0b",
+      "underlay-color":"#f59e0b", "underlay-opacity":0.4, "underlay-padding":12, "z-index":99 } },
+    { selector:"edge.focusE", style:{ "line-color":"#f59e0b", "target-arrow-color":"#f59e0b", width:2.5,
+      "underlay-color":"#f59e0b", "underlay-opacity":0.25, "underlay-padding":5, "z-index":98 } },
+  ],
+  layout:{ name:"preset", fit:{padding:50}, animate:true, animationDuration:700 } });
+
+let pulseOn = false;
+setInterval(()=>{ pulseOn=!pulseOn;
+  cy.nodes("[clone]").forEach(n=>n.style("border-width", pulseOn?4:2.5)); }, 900);
+
+const STATUS_CN = { entry:"入口 main", ok:"活代码", orphan:"零引用孤儿", dead:"传递死码", testonly:"仅测试引用" };
+const infoBox = document.getElementById("info"), infoBody = document.getElementById("info-body");
+function showInfo(html){ infoBody.innerHTML = html; infoBox.style.display = "block"; }
+function copyAgent(txt, btn){
+  const done = ok => { btn.textContent = ok ? "已复制 ✓" : "复制失败，请手动选取文字"; setTimeout(()=>btn.textContent="📋 复制给 agent", 1500); };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(()=>done(true), ()=>done(false));
+  else done(false);
+}
+function AG(t){ return `<div style="margin-top:8px;border:1px dashed #22d3ee;border-radius:6px;padding:8px;background:#0d1a30">
+  <div class="dim2" style="margin-bottom:4px">把下面这句丢给你的 agent（点字全选/点按钮复制）：</div>
+  <div style="font-size:12px;color:#e8f4ff;user-select:all;cursor:text">${t}</div>
+  <button onclick="copyAgent(this.previousElementSibling.textContent, this)" style="margin-top:6px;background:#123049;border:1px solid #22d3ee;color:#22d3ee;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:11px">📋 复制给 agent</button></div>`; }
+function agentForNode(d, cloneInfo){
+  if (d.status === "orphan") return AG(`项目里 ${d.full} 没有任何文件引用它（零引用孤儿）。请确认它是不是被迭代掉的旧代码：是就删除它；若还有用，告诉我它本该被谁引用，并接上引用。`);
+  if (d.status === "dead") return AG(`项目里 ${d.full} 只被已经死掉的代码引用（传递死码）。请顺着引用链确认后把这条死链一并删除；若它其实是入口（反射/字符串路由），告诉我并做标注。`);
+  if (d.status === "testonly") return AG(`项目里 ${d.full} 只有测试文件引用它（仅测试引用，黄色候选）。请确认生产代码是否本该用到它：是就接上调用并补一条回归；不是就把它和它的测试一起退役。`);
+  if (cloneInfo) return AG(`${d.full} 处于克隆现场（${cloneInfo}）。请查看右栏对应威胁，把重复逻辑抽成公共件后让双方调用。`);
+  return AG(`请用一句话说明 ${d.full} 的职责（回答将标注到项目地图上）；如果它放错了板块，也请指出该挪去哪。`);
+}
+function clearFocus(){ cy.elements().removeClass("dimmed focusN focusE"); infoBox.style.display = "none";
+  cy.animate({ fit:{ eles: cy.elements(), padding: 50 } }, { duration: 400 }); }
+document.addEventListener("keydown", e => { if (e.key === "Escape") clearFocus(); });
+cy.on("tap", e => { if (e.target === cy) clearFocus(); });
+
+cy.on("tap", "node", e => {
+  const n = e.target;
+  if (n.data("mod")) { // 板块：亮它的孩子们
+    const kids = n.children();
+    cy.elements().addClass("dimmed"); kids.removeClass("dimmed"); n.removeClass("dimmed");
+    const list = kids.map(k => k.id()).join(", ");
+    showInfo(`<h3>板块 ${n.data("label")}</h3>
+      <div class="row">${kids.length} 个文件 · 上游入口有 ${kids.filter(k=>k.connectedEdges().length).length} 个有连线</div>
+      <div class="dim2">${list}</div>
+      <div class="hint">图答不了"是干嘛的"——把问题递给你的 agent，他的回答就是地图的标注</div>
+      ${AG(`请用一句话概括板块 ${n.data("label")} 的职责（将标注到项目地图）；并检查这 ${kids.length} 个文件里有没有放错板块的，指出该挪去哪。`)}`);
+    return;
+  }
+  // 普通文件：聚焦它和邻居
+  cy.elements().addClass("dimmed");
+  const nb = n.closedNeighborhood();
+  nb.removeClass("dimmed");
+  n.addClass("focusN"); n.connectedEdges().addClass("focusE");
+  const outs = (adj[n.id()]||[]), ins = (radj[n.id()]||[]);
+  const cloneInfo = n.data("clone") ? F.clones_human.map((c,i)=>({i,c})).filter(x => x.c.members.some(m=>m.file===n.id()))
+    .map(x => `簇${x.i+1}（${x.c.span} 行）`).join("、") : null;
+  showInfo(`<h3>${n.id()}</h3>
+    <div class="row">状态: ${STATUS_CN[n.data("status")]} · ${n.data("lines")} 行</div>
+    ${cloneInfo?`<div class="row" style="color:#f59e0b">⚠️ 参与克隆: ${cloneInfo} → 右栏点威胁定位</div>`:""}
+    <div class="row">↑ 被谁引用 (${ins.length}): <span class="dim2">${ins.map(x=>x.split("/").pop()).join(", ")||"—"}</span></div>
+    <div class="row">↓ 引用了谁 (${outs.length}): <span class="dim2">${outs.map(x=>x.split("/").pop()).join(", ")||"—"}</span></div>
+    ${agentForNode(n.data(), cloneInfo)}`);});
+
+// ---- 右栏威胁：按文件去重 + 聚焦模式 ----
+document.getElementById("clusters").innerHTML = F.clones_human.map((c,i)=>{
+  const byFile = {};
+  c.members.forEach(m => { const k = m.file;
+    byFile[k] = byFile[k] || [Infinity, 0];
+    byFile[k][0] = Math.min(byFile[k][0], m.start); byFile[k][1] = Math.max(byFile[k][1], m.end); });
+  const lines = Object.entries(byFile).map(([k,[a,b]]) => `${k.split("/").slice(-2).join("/")}:${a}–${b}`).join("　");
+  const ranges = Object.entries(byFile).map(([k,[a,b]]) => `${k}:${a}–${b}`).join("、");
+  const prompt = `项目里 ${Object.keys(byFile).join(" 与 ")} 存在 ${c.span} 行逐字相同的代码。请把这段重复逻辑抽成一个公共函数（放在双方都合理的板块里），所有调用方改为调用它，行为保持完全不变；改完跑一遍现有测试确认没变坏。`;
+  return `<div class="cluster" data-k="${Object.keys(byFile).join("|")}" data-ranges="${ranges}" data-prompt="${prompt}"><b>威胁 ${String(i+1).padStart(2,"0")} · ${c.span} 行克隆 · ${c.cross_file?"跨文件":"同文件"}</b>
+    <span class="loc">${lines}</span></div>`; }).join("");
+document.querySelectorAll(".cluster").forEach(el => el.addEventListener("click", ()=>{
+  const files = el.dataset.k.split("|");
+  const sel = cy.nodes().filter(n => files.includes(n.id()) && !n.data("mod"));
+  cy.elements().addClass("dimmed");
+  sel.removeClass("dimmed").addClass("focusN");
+  showInfo(`<h3>克隆现场</h3>
+    <div class="row">${files.length>1?"跨文件重复——两边长得一模一样":"同一文件里抄了自己多遍"}</div>
+    <div class="dim2">${el.dataset.ranges}</div>
+    <div class="hint">动不动手、怎么合，归你和 agent——本图只指认现场</div>
+    ${AG(el.dataset.prompt)}`);
+  cy.animate({ fit:{ eles: sel, padding: 160 } }, { duration: 600 });
+}));
+// ---- 交互自检钩子：URL 带 #selftest 时自动点第一个威胁（供无头截图验交互）----
+if (location.hash === "#selftest") setTimeout(()=>{ const el = document.querySelector(".cluster"); if (el) el.click(); }, 400);
+// ---- 死码与黄色候选清单：克隆之外的第二份名单 ----
+const deadItems = [
+  ...F.orphans.map(f => ({file:f, type:"零引用孤儿", ref:"任何文件都没引用它"})),
+  ...F.transitive_dead.map(d => ({file:d.file, type:"传递死码", ref:"引用它的 "+d.referenced_by.map(x=>x.split("/").pop()).join(",")+" 自己已死"})),
+  ...(F.test_only||[]).map(f => ({file:f, type:"仅测试引用", ref:"只有测试文件引用它（黄色候选）"}))
+];
+document.getElementById("deads").innerHTML = deadItems.length ? deadItems.map((d,i)=>
+  `<div class="cluster" data-f="${d.file}" style="border-left:3px solid ${d.type==="仅测试引用"?"#d8a834":"#e5534b"}"><b>候选 ${String(i+1).padStart(2,"0")} · ${d.type}</b>
+   <span class="loc">${d.file}</span><span class="loc">${d.ref}</span></div>`).join("")
+  : "<div class='hint'>无 ✅</div>";
+document.querySelectorAll("#deads .cluster").forEach(el => el.addEventListener("click", ()=>{
+  const n = cy.getElementById(el.dataset.f);
+  if (!n || !n.length) return;
+  cy.elements().addClass("dimmed"); n.removeClass("dimmed").addClass("focusN");
+  showInfo(`<h3>${el.dataset.f}</h3><div class="row">${STATUS_CN[n.data("status")]} · ${n.data("lines")} 行</div>${agentForNode(n.data(), null)}`);
+  cy.animate({ fit:{ eles:n, padding:200 } }, { duration:600 });
+}));
+
+// ---- analyzer 眼线：dart analyze 的独立举报（与图判据互不替代）----
+const anBox = document.getElementById("ans");
+if (!F.analyzer_ran) {
+  anBox.innerHTML = "<div class='hint'>未跑 dart analyze（--no-analyze）——独立眼线没上岗，这里空不代表无警告</div>";
+} else {
+  const warns = F.analyzer_unused || [];
+  anBox.innerHTML = warns.length ? warns.map((w,i)=>{
+    const wf = String(w.file||"").replace(/\\/g,"/");
+    return `<div class="cluster" data-f="${wf}" style="border-left:3px solid #d8a834"><b>警告 ${String(i+1).padStart(2,"0")} · ${w.code}</b>
+     <span class="loc">${wf.split("/").slice(-2).join("/")}:${w.line}</span><span class="loc">${w.message}</span></div>`; }).join("")
+    : "<div class='hint'>无 ✅</div>";
+  document.querySelectorAll("#ans .cluster").forEach(el => el.addEventListener("click", ()=>{
+    const n = cy.getElementById(el.dataset.f);
+    if (!n || !n.length) return;
+    cy.elements().addClass("dimmed"); n.removeClass("dimmed").addClass("focusN");
+    showInfo(`<h3>${el.dataset.f}</h3><div class="row">dart analyze 独立眼线 · ${el.textContent.trim().slice(0,120)}</div>${AG(`项目里 ${el.dataset.f} 被 dart analyze 标了 ${el.querySelector("b").textContent.slice(3)}。请核实它是否真的无用：是就删除；是反射/动态入口就告诉我并做标注。`)}`);
+    cy.animate({ fit:{ eles:n, padding:200 } }, { duration:600 });
+  }));
+}
+
+// ---- 板块体量 ----
+const groups = {}; G.nodes.forEach(n=>{ const g=dirOf(n.id);
+  groups[g]=groups[g]||{c:0,l:0}; groups[g].c++; groups[g].l+=n.lines; });
+const maxL = Math.max(...Object.values(groups).map(g=>g.l));
+document.getElementById("bars").innerHTML = Object.entries(groups).sort((a,b)=>b[1].l-a[1].l).map(([g,v])=>
+  `<div class="brow"><span class="nm">${g}</span><span class="tr"><span class="fl" data-w="${v.l/maxL*100}"></span></span><span class="ct">${v.c}·${v.l}行</span></div>`).join("");
+requestAnimationFrame(()=>document.querySelectorAll(".fl").forEach(f=>f.style.width=f.dataset.w+"%"));
 </script>
 </body>
 </html>
