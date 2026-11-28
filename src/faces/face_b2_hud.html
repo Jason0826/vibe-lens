@@ -52,17 +52,18 @@
   <div id="rail">
     <h2>▍威胁清单（点它 → 全图变暗只亮现场）</h2>
     <div id="clusters"></div>
+    <h2>▍死码清单（点它 → 定位+问题单）</h2>
+    <div id="deads"></div>
     <h2>▍板块体量</h2>
     <div class="bars" id="bars"></div>
     <div class="hint">点节点=聚焦看它 · 回主视图的三个出口: 点空白 / 按 Esc / 右下「⤢ 回主视图」按钮</div>
   </div>
 </div>
 <div class="legend">
-  框 = 板块（目录）· 线 = import 方向 · 连接断掉的框外圆 = 没人引用的孤儿
-  <span class="dot" style="background:#7ee787"></span>入口
-  <span class="dot" style="background:#3b6ea5"></span>活代码
-  <span class="dot" style="background:#e5534b"></span>死码
-  <span class="dot" style="background:transparent;border:2px solid #f59e0b;width:6px;height:6px"></span>克隆
+  <b>填充色 = 死活</b>：<span class="dot" style="background:#7ee787"></span>入口
+  <span class="dot" style="background:#3b6ea5"></span>活
+  <span class="dot" style="background:#e5534b"></span>死码候选
+  <span class="dot" style="background:transparent;border:2px solid #f59e0b;width:6px;height:6px"></span><b>橙圈 = 参与克隆</b>（可与死码叠加：红点+橙圈 = 既死又在被抄）· 框=板块 · 线=import
 </div>
 <script>
 const G = __DATA__, F = __FINDINGS__, STAMP = __STAMP__;
@@ -199,6 +200,23 @@ document.querySelectorAll(".cluster").forEach(el => el.addEventListener("click",
     ${AG(`项目里 ${Object.keys(byFile).join(" 与 ")} 存在 ${c.span} 行逐字相同的代码。请把这段重复逻辑抽成一个公共函数（放在双方都合理的板块里），所有调用方改为调用它，行为保持完全不变；改完跑一遍现有测试确认没变坏。`)}`);
   cy.animate({ fit:{ eles: sel, padding: 160 } }, { duration: 600 });
 }));
+// ---- 死码清单：克隆之外的第二份名单 ----
+const deadItems = [
+  ...F.orphans.map(f => ({file:f, type:"零引用孤儿", ref:"任何文件都没引用它"})),
+  ...F.transitive_dead.map(d => ({file:d.file, type:"传递死码", ref:"引用它的 "+d.referenced_by.map(x=>x.split("/").pop()).join(",")+" 自己已死"}))
+];
+document.getElementById("deads").innerHTML = deadItems.length ? deadItems.map((d,i)=>
+  `<div class="cluster" data-f="${d.file}" style="border-left:3px solid #e5534b"><b>死码 ${String(i+1).padStart(2,"0")} · ${d.type}</b>
+   <span class="loc">${d.file}</span><span class="loc">${d.ref}</span></div>`).join("")
+  : "<div class='hint'>无 ✅</div>";
+document.querySelectorAll("#deads .cluster").forEach(el => el.addEventListener("click", ()=>{
+  const n = cy.getElementById(el.dataset.f);
+  if (!n || !n.length) return;
+  cy.elements().addClass("dimmed"); n.removeClass("dimmed").addClass("focusN");
+  showInfo(`<h3>${el.dataset.f}</h3><div class="row">${STATUS_CN[n.data("status")]} · ${n.data("lines")} 行</div>${agentForNode(n.data(), null)}`);
+  cy.animate({ fit:{ eles:n, padding:200 } }, { duration:600 });
+}));
+
 // ---- 板块体量 ----
 const groups = {}; G.nodes.forEach(n=>{ const g=dirOf(n.id);
   groups[g]=groups[g]||{c:0,l:0}; groups[g].c++; groups[g].l+=n.lines; });
