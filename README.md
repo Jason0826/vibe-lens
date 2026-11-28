@@ -142,7 +142,8 @@ python src/vibe_lens.py --repo <路径> --no-analyze   # 跳过 dart analyze（�
 9  运行时透视   VM coverage 点亮真实跑过的链路，没亮的=动态死码
 10 机器接口     agent 读图的标准格式（驾驶舱进阶，MCP 蹲在这）
 11 watch 面板   实时亮（远期）
-12 发布工程     MIT + pip/npm 安装器 + PyPI/npm 名字核查（2026-11-28 查 vibe-lens 被
+12 二维降噪     板块双击钻取 · 邻接矩阵视图 · 边捆绑——治"线乱"；3D 已评估不做（遮挡/点不准，好看不好用）
+13 发布工程     MIT + pip/npm 安装器 + PyPI/npm 名字核查（2026-11-28 查 vibe-lens 被
                 Cloudflare 挡，未验证）+ GitHub 公开仓（建成那天最小 CI 随行，边界 18）
                 ——蹲触发器：核心稳 + 陌生人 5 分钟过线
 ```
