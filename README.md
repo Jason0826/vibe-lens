@@ -30,7 +30,7 @@ python src/vibe_lens.py --repo <路径> --no-analyze   # 跳过 dart analyze（�
 不能  改了名字/换顺序的"相似逻辑"（v1 换 token 级）
 不能  文件内死函数的完整覆盖（借 dart analyze 的 unused_*/dead_code，间接报告）
 只扫  Dart/Flutter 包；Java / TS / 运行时透视在路线图上
-未证  报得准不准（假阳性率零数据）——"能抓"已变异验证，"报的都该删"未测
+未证  报得准不准（假阳性率零数据）——"能抓"已变异验证且牙齿常驻看守（test/mutate_check.py），"报的都该删"未测
 未证  反射/字符串路由等动态入口会不会被误判成死码——动人家代码前先问 agent
 ```
 
@@ -154,12 +154,14 @@ python src/vibe_lens.py --repo <路径> --no-analyze   # 跳过 dart analyze（�
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
 | v0.1 | 多仓库参数化 + 夹具自检（变异验证过）+ AGENTS.md 治理 + koi 基线（64 全可达/0 死码/5 克隆簇/23s） | ✅ 2026-11-28（`379e44e`） |
+| 测试牙齿看守 | `test/mutate_check.py` 进 merge-gate（三变异必须全红 + 无牙哨兵）；AGENTS.md 立"红先于绿"工序——回答"自己写测试会不会故意让它通过" | ✅ 2026-11-28 |
 | 沙盘脸 v0.2 | **B2 HUD 定型**：板块拼盘布局 / 聚焦与三出口归途 / 卡片自带"给 agent 的问题单" / 视觉抛光（圆形光晕、毛玻璃、暗角）。工艺与交互全经用户逐轮验收 | ✅ 2026-11-28（`379e44e…912e98b`，脸在 `src/faces/face_b2_hud.html`；**产品模板 `template.html` 还是 v0.1 版，升格为下一小件**） |
 
 ## 自检
 
 ```powershell
-python test/self_check.py   # 对 testdata/fixture 逐项断言；克隆行号必须能回源验证
+python test/self_check.py    # 对 testdata/fixture 逐项断言；克隆行号必须能回源验证
+python test/mutate_check.py  # 测试的牙齿：三处变异必须全红 + 无牙哨兵必须被识破
 ```
 
-夹具里故意埋了 1 个孤儿和 1 对克隆——**它们就是尺子上的刻度**：改了夹具必须同步改 self_check 的期望值（规则 45）。工程纪律见 [AGENTS.md](AGENTS.md)。
+夹具里故意埋了 1 个孤儿、1 条传递死码链和 1 对克隆——**它们就是尺子上的刻度**：改了夹具必须同步改 self_check 的期望值（规则 45）。牙齿检查只动临时副本，真夹具一个字节不改；"自己写测试会不会故意让它通过"由它机器判定（详见 AGENTS.md §红先于绿）。工程纪律见 [AGENTS.md](AGENTS.md)。

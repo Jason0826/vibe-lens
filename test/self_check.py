@@ -16,7 +16,8 @@ spec = importlib.util.spec_from_file_location("vibe_lens", ROOT / "src" / "vibe_
 vibe_lens = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(vibe_lens)
 
-FIXTURE = ROOT / "testdata" / "fixture"
+# 夹具可参数化（默认仍是金夹具）：mutate_check 用它对"弄坏的副本"跑同一套断言
+FIXTURE = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "testdata" / "fixture"
 LINE_COMMENT = __import__("re").compile(r"//.*$")
 
 failures = []

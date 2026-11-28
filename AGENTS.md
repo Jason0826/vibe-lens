@@ -9,10 +9,17 @@
 
 > 机器可读的四件事，值必须是真的（下方数字均为 2026-11-28 实测）。
 
-- quick-test: `python test/self_check.py` —— **0.23 秒，8 项断言**（2026-11-28 实测）：夹具死文件四态 + 跨文件克隆 + **克隆行号回源验证** + **传递死码链回归**（dead_a→dead_b）+ **出厂语法门**（产品沙盘 JS 必须 node --check 通过）。它自己做过变异验证（藏孤儿→红/恢复→绿）；页面交互另有 `#selftest` 钩子供无头截图点按钮验证（渲染+交互双验是 faces 出厂工序）。
-- merge-gate: `python -m compileall src test` + `python test/self_check.py` + 真仓回归 `python src/vibe_lens.py --repo ..\koi`（**约 23 秒**，含 dart analyze；期望 64 文件全可达 / 0 死码 / 5 人工克隆簇——基线变了要更新这句并说明原因，规则 49）。
+- quick-test: `python test/self_check.py` —— **0.23 秒，8 项断言**（2026-11-28 实测）：夹具死文件四态 + 跨文件克隆 + **克隆行号回源验证** + **传递死码链回归**（dead_a→dead_b）+ **出厂语法门**（产品沙盘 JS 必须 node --check 通过）。它的牙齿由 `test/mutate_check.py` 常驻看守（三变异全红 + 无牙哨兵，约 1.6 秒）；页面交互另有 `#selftest` 钩子供无头截图点按钮验证（渲染+交互双验是 faces 出厂工序）。
+- merge-gate: `python -m compileall src test` + `python test/self_check.py` + `python test/mutate_check.py`（**测试的牙齿**：三变异必须全红，存活=无牙=阻断）+ 真仓回归 `python src/vibe_lens.py --repo ..\koi`（**合计约 23 秒**，2026-11-28 实测 22.9s 含牙齿检查；期望 64 文件全可达 / 0 死码 / 5 人工克隆簇——基线变了要更新这句并说明原因，规则 49）。
 - high-risk: `src/vibe_lens.py`（判据本身：图算法、克隆算法、行号语义——改它就是改尺子，必须先跑变异验证）· `testdata/fixture/`（夹具 = 尺子上的刻度，改夹具必须同步改 `test/self_check.py` 期望值）· `src/template.html` 与 `src/faces/`（沙盘是给人看的唯一窗口——改脸必须无头截图验收：正常渲染 + `#selftest` 交互各一张，亮部够亮、无红色错误横幅才算过）。
 - do-not-edit: `out/`（产物，随时可再生成，不进 git）· `__pycache__/`。
+
+## 写测试的红先于绿（本仓库工序，模板 47 的落地）
+
+> 2026-11-28 用户之问："我们自己写测试，会不会故意让测试通过？"——同一只手写实现和测试，全绿不是证据。两条硬规矩：
+
+1. **新测试先被看见红一次，才算落地**：对缺失的实现先写测试（贴出真实 FAIL），或对已有实现当场变异一次让它红。贴不出 FAIL 输出的测试不许合入。
+2. **判据核心的牙齿常驻看守**：`test/mutate_check.py` 进 merge-gate——夹具三变异必须全红（存活 = 无牙 = 阻断），且红得有名有姓（有 `SELF-CHECK FAIL` 行；崩溃红不算）。它同时用无牙哨兵自证"存活判定咬得住无牙测试"。
 
 ## 动手之前
 
