@@ -7,6 +7,7 @@ vibe-lens 自检（quick-test）：对已知夹具跑扫描器，逐项断言期
 以及传递死码链必须被抓到（dead_a→dead_b，零引用检查的天盲区）。
 """
 import importlib.util
+import json
 import os
 import sys
 import tempfile
@@ -199,6 +200,108 @@ try:
 except ValueError:
     bad_ok = True
 check("坏标注文件必须抛错，不当成没标注", bad_ok)
+
+# ---- 声明式架构规则（deny 红线 + ack 认领）：把"意图"变成机器判据 ----
+# 断言重点不是"有几个数"，而是四件会骗人的事：① 没声明规则却说"通过"
+# ② 红线违规抓不到、或把 except 的例外也报进去 ③ 认领了但信号还挂在"待处理"
+# ④ 规则/认领指向已消失的板块与信号却静默（空转的红线比没有红线更危险）。
+check("规则入口存在（load_rules/set_rule/evaluate_rules）",
+      all(hasattr(vibe_lens, n) for n in ("load_rules", "set_rule", "evaluate_rules")))
+
+if hasattr(vibe_lens, "evaluate_rules"):
+    def _pkg(root, name, files):
+        (root / "pubspec.yaml").parent.mkdir(parents=True, exist_ok=True)
+        (root / "pubspec.yaml").write_text(f"name: {name}\n", encoding="utf-8")
+        for relp, text in files.items():
+            p = root / relp
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8")
+
+    rroot = Path(tempfile.mkdtemp())
+    # 变异钩子（mutate_check M6）：把违规那条 import 掐掉，违规断言若还报就是没牙
+    healed = bool(os.environ.get("VL_RULES_HEALED"))
+    rfiles = {
+        "lib/main.dart": "import 'a/one.dart';\nimport 'b/uno.dart';\nvoid main() {}\n",
+        # a 板块里三个文件：只有 one 违规，three 被 except 放行
+        "lib/a/one.dart": ("String one() => 'ONE';\n" if healed
+                           else "import '../b/uno.dart';\nString one() => 'ONE';\n"),
+        "lib/a/two.dart": "String two() => 'TWO';\n",
+        "lib/a/three.dart": "import '../b/tres.dart';\nString three() => 'THREE';\n",
+        # b 板块：uno 反过来 import a/one（所以有一对环），并被 c 的 10 个文件引用（所以是枢纽）
+        "lib/b/uno.dart": "import '../a/one.dart';\nString uno() => 'UNO';\n",
+        "lib/b/dos.dart": "String dos() => 'DOS';\n",
+        "lib/b/tres.dart": "String tres() => 'TRES';\n",
+    }
+    rfiles.update({f"lib/c/x{i:02d}.dart": f"import '../b/uno.dart';\nString x{i}() => 'X';\n"
+                   for i in range(1, 11)})
+    _pkg(rroot / "rulesfix", "rulesfix", rfiles)
+    rrepo = rroot / "rulesfix"
+
+    def rscan(rules_file):
+        return vibe_lens.scan(rrepo, Path(tempfile.mkdtemp()) / "out", analyze=False,
+                              labels_path=Path(tempfile.mkdtemp()) / "labels.json",
+                              rules_path=rules_file)
+
+    no_rules = Path(tempfile.mkdtemp()) / "none.json"
+    f_no = rscan(no_rules)
+    check("没声明规则 = verdict undeclared（不是 pass）",
+          f_no["rules"]["verdict"] == "undeclared" and f_no["rules"]["exists"] is False,
+          str(f_no["rules"]))
+
+    rfile = Path(tempfile.mkdtemp()) / "rules.json"
+    for raw in ("deny: lib/a -> lib/b |except: lib/a/three.dart = 页面不该直接依赖组件",
+                "deny: lib/ghost -> lib/b = 故意指向已消失的板块（看它会不会被点名）",
+                "ack-hub: lib/b/uno.dart = 夹具里的中枢，10 个文件引它，认领",
+                "ack-hub: lib/nowhere.dart = 空洞认领（信号不存在）",
+                "ack-cycle: lib/a | lib/b = 两个工具板块互为回调，故意的",
+                "ack-cycle-file: lib/a/one.dart | lib/b/uno.dart = 同上，文件级也认领"):
+        vibe_lens.set_rule(rfile, rrepo, raw, by="test")
+    f_r = rscan(rfile)
+    viol = [(v["from_file"], v["to_file"]) for v in f_r["rules"]["violations"]]
+    check("红线违规被抓（a/one → b/uno），except 的 a/three 不报",
+          viol == [("lib/a/one.dart", "lib/b/uno.dart")], str(viol))
+    check("有红线被踩 → verdict violated",
+          f_r["rules"]["verdict"] == "violated", str(f_r["rules"]["verdict"]))
+    check("陈旧规则被点名（指向的板块已不存在）",
+          [d["id"] for d in f_r["rules"]["orphan_deny"]] == ["D2"], str(f_r["rules"]["orphan_deny"]))
+
+    hubbed = [s for s in f_r["signals"] if s["kind"] == "hub" and s["file"] == "lib/b/uno.dart"]
+    check("枢纽按扇入阈值检出（lib 内 12 个文件引用）且认领生效",
+          bool(hubbed) and hubbed[0]["fan_in"] == 12 and hubbed[0]["acked"] is True, str(hubbed))
+    check("认领后的环仍在 signals 里（带理由），不算待处理",
+          all(s["acked"] for s in f_r["signals"]) and f_r["rules"]["signals_open"] == 0,
+          str(f_r["signals"]))
+    check("空洞认领被点名（认领的枢纽不存在）",
+          [a["id"] for a in f_r["rules"]["orphan_acks"]] == ["A2"], str(f_r["rules"]["orphan_acks"]))
+
+    only_ack = Path(tempfile.mkdtemp()) / "only_ack.json"
+    vibe_lens.set_rule(only_ack, rrepo, "ack-hub: lib/b/uno.dart = 只认领、不立红线", by="test")
+    check("只认领没立红线 = verdict pass（声明过才叫通过）",
+          rscan(only_ack)["rules"]["verdict"] == "pass", str(rscan(only_ack)["rules"]))
+
+    stale_only = Path(tempfile.mkdtemp()) / "stale_only.json"
+    vibe_lens.set_rule(stale_only, rrepo, "deny: lib/ghost -> lib/b = 指向已消失板块的红线", by="test")
+    check("红线空转 = verdict stale（不是 pass：那段保护根本不存在）",
+          rscan(stale_only)["rules"]["verdict"] == "stale", str(rscan(stale_only)["rules"]))
+
+    bad_rules = Path(tempfile.mkdtemp()) / "bad.json"
+    bad_rules.write_text("{不是 json", encoding="utf-8")
+    try:
+        vibe_lens.load_rules(bad_rules)
+        bad_rule_ok = False
+    except ValueError:
+        bad_rule_ok = True
+    check("坏规则文件必须抛错（不当成没声明）", bad_rule_ok)
+
+    ver_rules = Path(tempfile.mkdtemp()) / "v99.json"
+    ver_rules.write_text(json.dumps({"version": 99, "deny": [], "acks": []}), encoding="utf-8")
+    try:
+        vibe_lens.load_rules(ver_rules)
+        ver_ok = False
+    except ValueError:
+        ver_ok = True
+    check("不认识的规则库版本必须抛（不许猜着跑）", ver_ok)
+    shutil.rmtree(rroot, ignore_errors=True)
 
 print("=" * 40)
 if failures:

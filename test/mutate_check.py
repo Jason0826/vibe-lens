@@ -7,7 +7,7 @@
 测试，全绿不是证据。本检查把"测试敢不敢红"变成机器判定，三步：
 
   ① 绿基线     完好夹具上 self_check 必须绿（挡住"永远红"的坏测试）。
-  ② 变异必须红  夹具副本五处故意弄坏，每次 self_check 必须以断言失败收场
+  ② 变异必须红  夹具副本六处故意弄坏，每次 self_check 必须以断言失败收场
                （退出码 1 且有 SELF-CHECK FAIL；崩溃红不算——红要有红的原因）。
                哪个变异活下来，哪条检测就没牙，阻断。
   ③ 看守人哨兵  造一个"无牙版"self_check（失败不再收集），它对同一个坏夹具
@@ -35,7 +35,7 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = ROOT / "testdata" / "fixture"
 
-# ---------- 五个变异：每个对准 self_check 的一条断言（夹具=尺子上的刻度） ----------
+# ---------- 六个变异：每个对准 self_check 的一条断言（夹具=尺子上的刻度） ----------
 
 def m1_hide_orphan(d: Path):
     """孤儿被藏 → 文件数与孤儿清单必须对不上（断言：共 7 文件 / 孤儿清单）。"""
@@ -82,12 +82,18 @@ def m5_break_trace_chain(d: Path):
     这条盯的是闭包算法本身，不是命中个数：只算一层会漏掉 main，而漏掉的正是最会崩的那层。"""
     return "掐断 api→store 的 import（反查闭包只算一层就抓不住）", {"VL_TRACE_CHAIN_BROKEN": "1"}
 
+def m6_heal_rule_violation(d: Path):
+    """把违规的那条 import 掐掉 →"红线违规被抓"必须红。
+    它证明违规清单是照着真实依赖边算的（不是把规则抄进来），同时扇入与认领匹配也会跟着变。"""
+    return "掐断 a/one → b/uno 的 import（红线违规没被抓=没牙；扇入与认领匹配也要跟着变）", {"VL_RULES_HEALED": "1"}
+
 MUTATIONS = [
     ("M1 藏孤儿", m1_hide_orphan),
     ("M2 治死链", m2_heal_dead_chain),
     ("M3 拆克隆", m3_break_clone),
     ("M4 标注错位", m4_labels_misplaced),
     ("M5 掐反查链", m5_break_trace_chain),
+    ("M6 治红线", m6_heal_rule_violation),
 ]
 
 # ---------- 跑法 ----------
@@ -96,7 +102,7 @@ def run_self_check(fixture_dir: Path, script: Path, env_extra=None, timeout: int
     """子进程跑真实脚本（规则 21：在真实运行的副本上验行为，不 import 假装跑过）。"""
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
-    for k in ("VL_LABELS", "VL_TRACE_CHAIN_BROKEN"):   # 本机环境污染会让基线假红
+    for k in ("VL_LABELS", "VL_TRACE_CHAIN_BROKEN", "VL_RULES_HEALED"):   # 本机环境污染会让基线假红
         env.pop(k, None)
     env.update(env_extra or {})
     p = subprocess.run([sys.executable, str(script), str(fixture_dir)],

@@ -12,7 +12,7 @@ vibe-lens — vibe coder 的代码体检仪：死代码候选 + 克隆簇 + 全�
 
 v0.1 支持 Dart/Flutter 包（pubspec.yaml + lib/）；Java/TS 在路上（ROADMAP）。
 """
-import argparse, hashlib, json, os, re, subprocess, sys, datetime
+import argparse, fnmatch, hashlib, json, os, re, subprocess, sys, datetime
 from pathlib import Path
 from collections import defaultdict, deque
 
@@ -92,6 +92,210 @@ def set_labels(path: Path, repo: Path, items, by: str):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     return data
+
+# ---------- 声明式架构规则：把意图写下来，扫描器当法官 ----------
+# 图能算"依赖往哪流"，算不出"该不该"。所以两件事分开管：
+#   红线（deny）  你写「pages 不许 import ui」→ 机器查违规；违规就是违规，除非写进 except
+#   认领（ack）  你写「这个环/这个枢纽是设计如此」→ 它从"结构异常"走进"已认领"，理由留在图上
+# 规则库落在 vibe-lens 自己家（rules/<仓库名>.json），**目标仓一个字节不写**（边界 6）。
+# 没有规则文件 ≠ 架构没问题：报告写"未声明（判不了）"，绝不写"通过"（规则 20 空样本不是判决）。
+
+RULES_DIR = Path(__file__).resolve().parent.parent / "rules"
+HUB_FANIN = 10           # lib 内被 ≥ 这么多文件直接 import 算"枢纽"：要么认领，要么拆
+RULES_VERSION = 1
+
+def default_rules_path(repo: Path) -> Path:
+    return RULES_DIR / f"{Path(repo).name}.json"
+
+def load_rules(path: Path):
+    """规则库。文件不存在 = 没声明（返回 None）；读坏/缺字段/版本不认识 = 抛错。两种事不许混（规则 11）。"""
+    path = Path(path)
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        raise ValueError(f"规则文件不是合法 JSON：{path} -> {e}")
+    ver = data.get("version", RULES_VERSION)
+    if ver != RULES_VERSION:
+        raise ValueError(f"规则库版本 {ver} 不认识（本工具只认 {RULES_VERSION}）——别猜，先升工具")
+    deny, acks = data.get("deny", []), data.get("acks", [])
+    if not isinstance(deny, list) or not isinstance(acks, list):
+        raise ValueError(f"规则文件的 deny / acks 必须是数组：{path}")
+    for r in deny:
+        tos = r.get("to")
+        if not r.get("from") or not tos or not str(r.get("why") or "").strip():
+            raise ValueError(f"deny 规则缺 from/to/why（没有理由的红线不是红线）：{r!r}")
+        if not isinstance(tos, list):
+            raise ValueError(f"deny 规则的 to 必须是数组：{r!r}")
+        if "except" in r and not isinstance(r["except"], list):
+            raise ValueError(f"deny 规则的 except 必须是数组（文件名 glob 列表）：{r!r}")
+    for a in acks:
+        if a.get("kind") not in ("cycle-module", "cycle-file", "hub"):
+            raise ValueError(f"认领的 kind 只会是 cycle-module / cycle-file / hub：{a!r}")
+        if not str(a.get("why") or "").strip():
+            raise ValueError(f"认领必须写理由（why）：{a!r}")
+        if a["kind"] == "hub" and not a.get("file"):
+            raise ValueError(f"hub 认领要给 file：{a!r}")
+        if a["kind"] != "hub" and not (isinstance(a.get("pair"), list) and len(a["pair"]) == 2):
+            raise ValueError(f"环认领要给 pair 两项：{a!r}")
+    return data
+
+def parse_rule_arg(raw: str):
+    """--set-rule 的写法（一条命令一条规则）：
+         deny: A -> B[,C] = 为什么这条红线存在      （可选继续写  | except: glob1,glob2）
+         ack-cycle: A | B = 为什么这个环是设计如此
+         ack-cycle-file: a.dart | b.dart = 同上
+         ack-hub: 文件路径 = 为什么它该是枢纽
+    """
+    head, sep, why = raw.partition("=")
+    if not sep or not why.strip():
+        raise ValueError(f"--set-rule 必须带「= 理由」，收到：{raw!r}")
+    body, _, tail = head.partition("|except:")
+    kind, _, payload = body.partition(":")
+    kind, payload = kind.strip(), payload.strip()
+    excepts = [g.strip() for g in tail.split(",") if g.strip()]
+    why = why.strip()
+    if kind == "deny":
+        fr, arrow, to = payload.partition("->")
+        if not arrow or not fr.strip() or not to.strip():
+            raise ValueError(f"deny 要写成 「deny: A -> B[,C] = 理由」，收到：{raw!r}")
+        return {"kind": "deny", "from": fr.strip(),
+                "to": [t.strip() for t in to.split(",") if t.strip()],
+                "except": excepts, "why": why}
+    if kind in ("ack-cycle", "ack-cycle-file", "ack-hub"):
+        if kind == "ack-hub":
+            return {"kind": "hub", "file": payload, "why": why}
+        a, bar, b = payload.partition("|")
+        if not bar or not a.strip() or not b.strip():
+            raise ValueError(f"{kind} 要写成 「{kind}: A | B = 理由」，收到：{raw!r}")
+        return {"kind": "cycle-module" if kind == "ack-cycle" else "cycle-file",
+                "pair": [a.strip(), b.strip()], "why": why}
+    raise ValueError(f"不认识的规则类型 {kind!r}（deny / ack-cycle / ack-cycle-file / ack-hub）")
+
+def set_rule(path: Path, repo: Path, raw: str, by: str):
+    """写/更新一条规则（唯一写入点）。同一条（同类同键）重复写 = 覆盖理由，不会长出两条。"""
+    if not by:
+        raise ValueError("set_rule 必须给 by（规则要留名，规则 7）")
+    item = parse_rule_arg(raw)
+    path = Path(path)
+    data = load_rules(path) or {"repo": Path(repo).name, "version": RULES_VERSION,
+                               "deny": [], "acks": []}
+    data["version"] = RULES_VERSION
+    at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    if item["kind"] == "deny":
+        same = [r for r in data["deny"]
+                if r["from"] == item["from"] and sorted(r["to"]) == sorted(item["to"])]
+        slot = same[0] if same else None
+        if slot is None:
+            used = [int(r["id"][1:]) for r in data["deny"]
+                    if str(r.get("id", "")).startswith("D") and r["id"][1:].isdigit()]
+            slot = {"id": f"D{max(used) + 1 if used else 1}"}
+            data["deny"].append(slot)
+        slot.update({"from": item["from"], "to": item["to"],
+                     "except": item.get("except") or [], "why": item["why"],
+                     "by": by, "at": at})
+    else:
+        def same_ack(a):
+            if a.get("kind") != item["kind"]:
+                return False
+            return a.get("file") == item.get("file") if item["kind"] == "hub" \
+                else sorted(a.get("pair") or []) == sorted(item.get("pair") or [])
+        same = [a for a in data["acks"] if same_ack(a)]
+        slot = same[0] if same else None
+        if slot is None:
+            used = [int(a["id"][1:]) for a in data["acks"]
+                    if str(a.get("id", "")).startswith("A") and a["id"][1:].isdigit()]
+            slot = {"id": f"A{max(used) + 1 if used else 1}"}
+            data["acks"].append(slot)
+        slot.update({"kind": item["kind"], "why": item["why"], "by": by, "at": at})
+        if item["kind"] == "hub":
+            slot["file"] = item["file"]; slot.pop("pair", None)
+        else:
+            slot["pair"] = item["pair"]; slot.pop("file", None)
+    data["repo"] = Path(repo).name
+    data["updated"] = at
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    return data
+
+def evaluate_rules(rules, modules, nodes, edges, cycles_file, cycles_module, path, repo_name):
+    """把规则库套到扫描结果上。返回 findings['rules'] + findings['signals']。
+    signals = 环与枢纽的信号流；被认领的仍在名单里（带理由），只是不算"待处理"。
+    空样本不是判决：没声明规则就是 verdict=undeclared，不是 pass。"""
+    known = {m["module"] for m in modules}
+    mod_of = {n["id"]: n["module"] for n in nodes}
+    deny = (rules or {}).get("deny", [])
+    acks = (rules or {}).get("acks", [])
+    violations, orphan_deny = [], []
+    for r in deny:
+        tos = list(r["to"])
+        missing = [m for m in [r["from"], *tos] if m not in known]
+        if missing:
+            # 规则指向不存在的板块 = 这条红线在空转（改造/改名后最容易发生），必须点名
+            orphan_deny.append({"id": r.get("id"), "from": r["from"], "to": tos,
+                                "missing": missing, "why": r.get("why")})
+        for e in edges:
+            a, b = e["source"], e["target"]
+            if mod_of.get(a) != r["from"] or mod_of.get(b) not in tos:
+                continue
+            if any(fnmatch.fnmatch(a, g) for g in r.get("except") or []):
+                continue
+            violations.append({"rule": r.get("id"), "from_file": a, "to_file": b,
+                               "from_module": r["from"], "to_module": mod_of.get(b),
+                               "why": r.get("why")})
+    violations.sort(key=lambda v: (v["from_file"], v["to_file"]))
+    # 枢纽：lib 内被 ≥HUB_FANIN 个文件直接 import（扇入只数 lib，脚本/测试不算架构）
+    fan_in = defaultdict(int)
+    for e in edges:
+        fan_in[e["target"]] += 1
+    hubs = [{"file": f, "fan_in": n} for f, n in sorted(fan_in.items(), key=lambda kv: (-kv[1], kv[0]))
+            if n >= HUB_FANIN and f in mod_of]
+    ack_map = {}
+    for a in acks:
+        key = ("hub", a["file"]) if a["kind"] == "hub" else (a["kind"], tuple(sorted(a["pair"])))
+        ack_map[key] = a
+    signals, used = [], set()
+    for pair in cycles_module:
+        key = ("cycle-module", tuple(sorted(pair)))
+        a = ack_map.get(key)
+        if a: used.add(key)
+        signals.append({"kind": "cycle-module", "pair": list(pair),
+                        "acked": bool(a), "why": (a or {}).get("why"), "by": (a or {}).get("by")})
+    for pair in cycles_file:
+        key = ("cycle-file", tuple(sorted(pair)))
+        a = ack_map.get(key)
+        if a: used.add(key)
+        signals.append({"kind": "cycle-file", "pair": list(pair),
+                        "acked": bool(a), "why": (a or {}).get("why"), "by": (a or {}).get("by")})
+    for h in hubs:
+        key = ("hub", h["file"])
+        a = ack_map.get(key)
+        if a: used.add(key)
+        signals.append({"kind": "hub", "file": h["file"], "fan_in": h["fan_in"],
+                        "acked": bool(a), "why": (a or {}).get("why"), "by": (a or {}).get("by")})
+    orphan_acks = [{"id": a.get("id"), "kind": a["kind"], "key": a.get("file") or a.get("pair"),
+                    "why": a.get("why")}
+                   for a in acks if ((("hub", a["file"]) if a["kind"] == "hub"
+                                      else (a["kind"], tuple(sorted(a["pair"])))) not in used)]
+    open_signals = [s for s in signals if not s["acked"]]
+    # 判定三态：违规 / 有动作但没生效（规则或认领空转）/ 通过。
+    # 注意 stale 不是通过——红线指向已消失的板块时，那段保护根本不存在（规则 20：空样本不是判决）。
+    verdict = ("undeclared" if rules is None else
+               "violated" if violations else
+               "stale" if (orphan_deny or orphan_acks) else "pass")
+    return {
+        "path": str(path), "repo": repo_name,
+        "exists": rules is not None, "version": RULES_VERSION,
+        "deny_declared": len(deny), "violations": violations,
+        "violations_count": len(violations),
+        "files_in_violation": len({v["from_file"] for v in violations}),
+        "orphan_deny": orphan_deny,
+        "acks_declared": len(acks), "acks_applied": len(used), "orphan_acks": orphan_acks,
+        "hub_threshold": HUB_FANIN,
+        "signals_open": len(open_signals), "signals_acked": len(signals) - len(open_signals),
+        "verdict": verdict,
+    }, signals
 
 def fingerprint(repo: Path):
     """只读证据：目标仓 .dart / pubspec.yaml 的 (字节, 修改时间)。
@@ -533,7 +737,7 @@ def scan_package(repo, pkg, pkg_name, analyze):
 
 # ---------- 主入口 ----------
 
-def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None):
+def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rules_path: Path = None):
     repo = repo.resolve()
     out_dir = Path(out_dir).resolve()
     if out_dir.is_relative_to(repo):
@@ -541,8 +745,12 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None):
     labels_path = Path(labels_path).resolve() if labels_path else default_labels_path(repo)
     if labels_path.is_relative_to(repo):
         raise ValueError(f"标注库不能落在被测仓库内部（边界 6：标注也是我们的，不往病人家里写）: {labels_path}")
+    rules_path = Path(rules_path).resolve() if rules_path else default_rules_path(repo)
+    if rules_path.is_relative_to(repo):
+        raise ValueError(f"规则库不能落在被测仓库内部（边界 6：规则是我们的判据，不往病人家里写）: {rules_path}")
     label_data = load_labels(labels_path)
     label_map = label_data["labels"] if label_data else {}
+    rule_data = load_rules(rules_path)
     fp_before = fingerprint(repo)
     packages = [r for r in (scan_package(repo, p, n, analyze) for p, n in find_packages(repo)) if r]
     merged_clones = sorted([c for p in packages for c in p["clones_human"]], key=lambda c: -c["span"])
@@ -583,6 +791,14 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None):
     findings["modules_merged"] = sum(p["modules_merged"] for p in packages)
     findings["structure"] = {"cycles_file": [c for p in packages for c in p["cycles_file"]],
                              "cycles_module": [c for p in packages for c in p["cycles_module"]]}
+    # 声明式架构规则：红线（deny）+ 认领（ack）。信号流给界面读，structure 里保留原始环数据。
+    rules_out, signals = evaluate_rules(
+        rule_data, findings["modules"], all_nodes,
+        [e for p in packages for e in p["graph"]["edges"]],
+        findings["structure"]["cycles_file"], findings["structure"]["cycles_module"],
+        rules_path, repo.name)
+    findings["rules"] = rules_out
+    findings["signals"] = signals
     fp_after = fingerprint(repo)
     changed = sorted(k for k in set(fp_before) | set(fp_after)
                      if fp_before.get(k) != fp_after.get(k))
@@ -622,6 +838,10 @@ def main():
                     help="写入/更新一条板块职责标注（可重复；只写 vibe-lens 自己的标注库）")
     ap.add_argument("--label-by", default="cli",
                     help="标注留名：谁敲的这条命令（写进标注库的 by 字段，默认 cli）")
+    ap.add_argument("--rules", default=None, help="规则库文件（默认 rules/<仓库名>.json）")
+    ap.add_argument("--set-rule", action="append", default=[], metavar="规则",
+                    help="写入/更新一条架构规则，如 「deny: A -> B = 为什么」（可重复；只写 vibe-lens 自己的规则库）")
+    ap.add_argument("--rule-by", default="cli", help="规则留名：谁定的这条红线（写进 by 字段）")
     ap.add_argument("--trace", default=None, metavar="关键词",
                     help="功能反查：关键词 → 命中文件 + 谁依赖它们 + 受影响的测试（只读，不写产物）")
     ap.add_argument("--trace-json", action="store_true",
@@ -633,8 +853,8 @@ def main():
         sys.exit(f"仓库不存在: {repo}")
     if args.trace_json and args.trace is None:
         sys.exit("--trace-json 要跟 --trace <关键词> 一起用（它只是换个输出格式）")
-    if args.trace is not None and args.set_label:
-        sys.exit("--trace 是只读查询，--set-label 是写标注：一次只做一件（别让写操作藏在查询后面）")
+    if args.trace is not None and (args.set_label or args.set_rule):
+        sys.exit("--trace 是只读查询，--set-label / --set-rule 是写知识：一次只做一件（别让写操作藏在查询后面）")
     if args.trace is not None:
         # 反查是查询，不是扫描：只读 import 图，不写任何产物，也不跑克隆/analyze
         try:
@@ -656,8 +876,16 @@ def main():
             items[mod.strip()] = text.strip()
         written = set_labels(labels_path, repo, items, by=args.label_by)
         print(f"标注已写入 {labels_path}（共 {len(written['labels'])} 条）")
+    rules_path = Path(args.rules) if args.rules else default_rules_path(repo.resolve())
+    if args.set_rule:
+        for raw in args.set_rule:
+            try:
+                data = set_rule(rules_path, repo, raw, by=args.rule_by)
+            except ValueError as e:
+                sys.exit(str(e))
+        print(f"规则已写入 {rules_path}（{len(data['deny'])} 条红线 / {len(data['acks'])} 条认领）")
     out_dir = Path(args.out) if args.out else Path(__file__).resolve().parent.parent / "out" / repo.name
-    f = scan(repo, out_dir, analyze=not args.no_analyze, labels_path=labels_path)
+    f = scan(repo, out_dir, analyze=not args.no_analyze, labels_path=labels_path, rules_path=rules_path)
 
     t = f["totals"]
     print(f"dart 文件 {t['dart_files']} | main 可达 {t['reachable_from_main']} | 独立脚本 {t['standalone_scripts']}")
@@ -669,6 +897,19 @@ def main():
           + (f"，未标注 {len(lb['unlabeled'])} 个" if not lb["exists"] else ""))
     if not lb["exists"]:
         print(f"  提示：标注库还没有——{labels_path}；用 --set-label 「板块=职责」写入")
+    rd = f["rules"]
+    print(f"结构标识 待处理 {rd['signals_open']} 处 / 已认领 {rd['signals_acked']} 处"
+          + (f"，空洞认领 {len(rd['orphan_acks'])} 条（信号已不存在）" if rd["orphan_acks"] else ""))
+    if not rd["exists"]:
+        # 空样本不是判决（规则 20）：没声明就是判不了，不许印成"通过"
+        print(f"架构规则 未声明 → 架构是否被违反：判不了（不是通过）——{rules_path}")
+        print('  写法：--set-rule "deny: 板块A -> 板块B = 为什么"；认领信号：--set-rule "ack-hub: 文件 = 为什么"')
+    else:
+        print(f"架构规则 {rd['deny_declared']} 条红线 → 违规 {rd['violations_count']} 处"
+              + (f"（涉及 {rd['files_in_violation']} 个文件）" if rd["violations_count"] else "")
+              + (f"，陈旧规则 {len(rd['orphan_deny'])} 条（指向的板块已不存在）" if rd["orphan_deny"] else ""))
+        if rd["verdict"] == "stale":
+            print("  判定 stale：有红线/认领指向已不存在的板块或信号——那部分判不了（不是通过）")
     if f["analyzer_error"]:
         print(f"analyzer: {f['analyzer_error']}")
     else:

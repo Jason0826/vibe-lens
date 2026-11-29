@@ -17,6 +17,12 @@ python src/vibe_lens.py --repo <路径> --set-label "ui/lib/src/pages=全部页�
 # 功能反查（只读查询：这句话的功能在哪、改它会碰到谁；不写任何产物，约 1 秒）
 python src/vibe_lens.py --repo <路径> --trace "线路"
 python src/vibe_lens.py --repo <路径> --trace "线路" --trace-json   # 同一份结果给机器
+
+# 架构红线（声明式：你写规则，扫描器当法官；只写 vibe-lens 自己的规则库）
+python src/vibe_lens.py --repo <路径> --set-rule "deny: ui/lib/src/pages -> ui/lib/src/ui = 页面不该直接依赖组件"
+python src/vibe_lens.py --repo <路径> --set-rule "ack-hub: ui/lib/contract/generated/contract_types.dart = 生成物契约"
+python src/vibe_lens.py --repo <路径> --set-rule "ack-cycle: ui/lib/src/pages | ui/lib/src/ui = 这两个板块互相引用是故意的"
+#   --set-rule 可重复；--rule-by 留名（谁定的这条红线）；--rules 指定别的规则库路径
 ```
 
 对目标仓库**只读**；产物（沙盘 HTML + findings.json + graph.json）都写在 vibe-lens 自己家。
@@ -32,6 +38,8 @@ python src/vibe_lens.py --repo <路径> --trace "线路" --trace-json   # 同一
 | `graph.json` | 图的原始数据（节点/边；节点带板块归属 module 字段），给未来的时间线与运行时透视用 |
 
 反查（`--trace`）**不产出文件**：它不扫描、不算克隆、不跑 analyze，只读 import 图并把答案打到屏幕上（`--trace-json` 打到 stdout）。所以它随时能问，不污染 `out/`。
+
+右栏另有两段：**架构红线**（声明过的依赖方向被踩 = 违规，逐条带"谁 import 了谁"）与**结构标识**（环 / 枢纽；被认领过的会留在名单里并带上理由）。`findings.json` 的 `rules` 装判定结果（verdict / 违规 / 陈旧规则 / 空洞认领），`signals` 装信号流（环与枢纽 + 认领状态），`structure` 保留原始环数据。
 
 ## 现在能抓什么、不能抓什么（诚实条款）
 
@@ -52,6 +60,12 @@ python src/vibe_lens.py --repo <路径> --trace "线路" --trace-json   # 同一
 不能  条件导入只认第一个分支：`import 'a.dart' if (dart.library.io) 'b.dart';` 里的 b 不计边
 半能  影响面是"可能波及"不是"一定坏"：枢纽（被 60 个文件引用的 contract/generated）会把面
     放大到 40+ 文件，输出里会点名但不会替你减掉；反过来，测试没 import 这条链，也不等于改它不会坏
+能  架构红线：你写「A 不许 import B」（可带 except 文件例外），它照 import 图逐条查，违规给到"谁 → 谁"
+能  认领：环 / 枢纽写进规则库并带理由 → 从"待处理"移进"已认领"，仍留在报告里（理由可读）
+不能  没声明规则 = 判不了架构是否被违反：报告写"未声明（不是通过）"——**架构只存在于声明里**
+不能  规则的名打错 = 那条红线空转：它会被当成「陈旧规则」点名，但不会替你把名字改对
+不能  认领不改变代码事实：它只是把"已知的设计选择"移出问题清单，代码该缠还是缠
+半能  枢纽阈值是工具默认（lib 内被 ≥10 个文件直接 import），不是被测仓的真理——大了就认领，小了就等
 不能  改了名字/换顺序的"相似逻辑"（v1 换 token 级）
 不能  文件内死函数的完整覆盖（借 dart analyze 的 unused_*/dead_code，间接报告）
 只扫  Dart/Flutter 包；Java / TS / 运行时透视在路线图上
@@ -160,8 +174,8 @@ python src/vibe_lens.py --repo <路径> --trace "线路" --trace-json   # 同一
 1  结构语义层   模块鸟瞰(分几块·各管什么) + 功能反查(功能在哪) ← 直答结构之问
                [已落地 2026-11-28: 板块收拢 + import 环检测(文件/板块级) + 语义标注 v0.1；
                 已落地 2026-11-29: 功能反查 v0.1（--trace 关键词→命中→反向闭包→受影响测试，文件级）；
-                剩: 声明式架构规则(枢纽/穿透需声明意图才不误报) · 方法级调用链(暂缓：
-                每语言一套分析器 + 解析率门槛，等文件级答案先被人核对过)]
+                已落地 2026-11-29: 声明式架构规则 v0.1（deny 红线 + 认领环/枢纽 + 陈旧规则/空洞认领点名）；
+                剩: 功能反查的沙盘入口 · 方法级调用链(暂缓：每语言一套分析器 + 解析率门槛)]
 2  token 级克隆 抓"改了名字的复制粘贴"，配白名单防噪音
 3  精确率验证   拿已知答案的仓测假阳性率；报告加"为什么判它死"解释链
 4  TS 产品级    在 soulbridge 上达到 koi 同档（验收线③的载体）
@@ -190,12 +204,13 @@ python src/vibe_lens.py --repo <路径> --trace "线路" --trace-json   # 同一
 | 只读审计 | `scan()` 产物目录越界即 `ValueError`（边界 6 变机器判据，self_check 第 9 项**红先于绿**）；扫描前后对目标仓全部 .dart/pubspec 做字节+修改时间指纹对比，`findings.scan_stats` 记录读数，顶栏徽章与开工单每次可见（koi 实测 165 文件指纹一致 / 写 0 字节） | ✅ 2026-11-28 |
 | 语义标注 v0.1 | 板块"各管什么"：`--set-label 板块=职责`（`--label-by` 留名），标注库在 vibe-lens 家 `labels/<仓库名>.json`（键=仓内相对目录，换机不丢；**目标仓一个字节不写**，标注路径落进目标仓同样 `ValueError`）。`findings.labels` 给覆盖数/未标注清单/**陈旧标注**（指向已消失板块）；图上板块框带职责短名、体量条每块带职责、开工单带整段职责 + 未标注清单 + 写入命令；信息卡显示标注人与时间。self_check 第 10–14 项（贴错板块会红、陈旧标注要红、坏 JSON 必须抛），mutate_check 加 M4"标注错位"——个数对、位置错必须被抓住。首份真实标注：koi 12/12 板块 | ✅ 2026-11-28 |
 | 功能反查 v0.1 | `--trace "关键词"`：命中文件（**只扫 lib/**，路径/内容打分、路径优先；最多列 5、其余报数）+ 反向 import 闭包（**范围 = 这个包全部 dart 文件：lib/ + tool/ + bin/ + test/ + integration_test/**，含传递依赖；测试单列）+ **枢纽/生成物标记**（被 ≥10 个文件引用就点名，免得答案被 contract/generated 带偏）；只读、不写产物、约 1 秒，`--trace-json` 给机器。自检 29 项（+15），其中"反向闭包必须覆盖 tool/ 与 bin/ 脚本"做过变异反证：把 tool/bin 从反向图里拿掉，这条必红；变异 M5 证明"答案跟着 import 图变"（掐断 api→store，若仍报传递到 main 就是没牙）。koi 实测（2026-11-29 12:53）：夸克 → 8 命中 / **61** 个文件（其中 17 个是 tool 脚本）/ 51 测试；线路 → 8 / 70 / 56；play → 39 命中（列 5）/ 79 / 61 | ✅ 2026-11-29 |
+| 声明式架构规则 v0.1 | **你写意图，它当法官**：`--set-rule "deny: A -> B[,C] = 为什么"`（可带 `\|except: glob`）按 import 图逐条查违规；`ack-hub` / `ack-cycle` / `ack-cycle-file` 认领环与枢纽（lib 内被 ≥10 个文件直接引用算枢纽），认领后移进"已认领"但仍带理由留在报告里；**没声明 = verdict undeclared（判不了，不是通过）**；陈旧规则（板块已不存在）与空洞认领（信号已消失）都被点名——空转的红线比没有红线更危险。规则库在 vibe-lens 家 `rules/<仓库名>.json`（目标仓零写入，落进去即 `ValueError`）。右栏新增两段 + 开工单携带 + `findings.rules/signals`。自检 +12 项；变异 **M6**：把违规那条 import 掐掉，违规断言必须红（同时扇入 12→11、环认领变空洞认领——证明判定跟着真实依赖走，不是把规则抄进报告）。判定四态：violated / **stale**（红线或认领空转，那段保护不存在，不算通过）/ pass（只对已声明的负责）/ undeclared。koi 实测（2026-11-29 17:17，`--repo ..\koi --no-analyze`）：规则未声明 → 判不了；结构标识 8 处待处理（4 板块环 + 1 文件环 + 3 枢纽：`contract_types` 35 / `app_controller` 15 / `koi_spacing` 12）；另用临时规则试跑一条 `pages → ui` 红线得 **11 处违规、7 个文件**（试跑规则**未入库**，等你说要不要立） | ✅ 2026-11-29 |
 
 ## 自检
 
 ```powershell
-python test/self_check.py    # 29 项断言 / 0.5 秒（2026-11-29 实测）；克隆行号必须能回源验证
-python test/mutate_check.py  # 测试的牙齿：五处变异必须全红 / 3.3 秒（M5 = 反查答案必须跟着 import 图变）
+python test/self_check.py    # 41 项断言 / 1.1 秒（2026-11-29 实测）；克隆行号必须能回源验证
+python test/mutate_check.py  # 测试的牙齿：六处变异必须全红 / 约 9 秒（M5 反查答案跟着图变；M6 红线违规跟着边变）
 ```
 
 夹具里故意埋了 1 个孤儿、1 条传递死码链和 1 对克隆——**它们就是尺子上的刻度**：改了夹具必须同步改 self_check 的期望值（规则 45）。牙齿检查只动临时副本，真夹具一个字节不改；"自己写测试会不会故意让它通过"由它机器判定（详见 AGENTS.md §红先于绿）。工程纪律见 [AGENTS.md](AGENTS.md)。

@@ -62,7 +62,9 @@
     <div id="clusters"></div>
     <h2>▍死码与黄色候选（点它 → 定位+问题单）</h2>
     <div id="deads"></div>
-    <h2>▍结构异常（import 环——点它定位+问题单）</h2>
+    <h2>▍架构红线（声明式：你写规则，它当法官）</h2>
+    <div id="rules"></div>
+    <h2>▍结构标识（环 / 枢纽——认领过的会标出来）</h2>
     <div id="structs"></div>
     <h2>▍analyzer 眼线（dart analyze 独立举报）</h2>
     <div id="ans"></div>
@@ -228,14 +230,30 @@ function kickoffBrief(){
   if ((LBS.orphan_labels || []).length) {
     L.push(`  ⚠ ${LBS.orphan_labels.length} 条陈旧标注指向已不存在的板块：${LBS.orphan_labels.slice(0, 5).join("、")}——板块搬过家，标注要跟着改。`);
   }
-  const st = F.structure || {cycles_file: [], cycles_module: []};
-  const nc = st.cycles_file.length + st.cycles_module.length;
-  if (nc) {
-    L.push(`结构异常：${nc} 处 import 环（文件级 ${st.cycles_file.length} / 板块级 ${st.cycles_module.length}）——环会越缠越大，动手前看一眼：`);
-    st.cycles_file.slice(0,5).forEach(g => L.push(`  · 文件环：${g.join(" <-> ")}`));
-    st.cycles_module.slice(0,5).forEach(p => L.push(`  · 板块环：${p[0]} <-> ${p[1]}`));
+  const R2 = F.rules || {exists: false};
+  const SG = F.signals || [];
+  const openS = SG.filter(s => !s.acked), ackS = SG.filter(s => s.acked);
+  const sigDesc = s => s.kind === "hub" ? `枢纽：${s.file}（被 ${s.fan_in} 个文件直接引用）`
+    : s.kind === "cycle-module" ? `板块环：${s.pair.join(" <-> ")}` : `文件环：${s.pair.join(" <-> ")}`;
+  if (R2.exists) {
+    L.push(`架构规则（${R2.deny_declared} 条红线）：` + (R2.violations_count
+      ? `${R2.violations_count} 处违规、涉及 ${R2.files_in_violation} 个文件——这是"声明过的方向"被踩了，动手前先看：`
+      : "0 处违规（只对已声明的红线负责；没声明的方向仍然判不了）。"));
+    (R2.violations || []).slice(0, 8).forEach(v => L.push(`  · ${v.from_file} → ${v.to_file}（${v.why || ""}）`));
+    if ((R2.orphan_deny || []).length) {
+      L.push(`  ⚠ ${R2.orphan_deny.length} 条红线指向已不存在的板块（${R2.orphan_deny.map(d => d.missing.join("/")).join("、")}）——空转的红线比没有红线更危险。`);
+    }
   } else {
-    L.push("结构异常：无 import 环。");
+    L.push("架构规则：未声明——架构是否被违反判不了（不是通过）。立红线：--set-rule \"deny: 板块A -> 板块B = 为什么\"。");
+  }
+  if (openS.length) {
+    L.push(`结构标识待处理 ${openS.length} 处（环会越缠越大；枢纽要么认领要么拆）：`);
+    openS.slice(0, 8).forEach(s => L.push(`  · ${sigDesc(s)}`));
+  } else {
+    L.push(`结构标识：${SG.length ? "全部已认领（理由在 findings.json）" : "无环、无超大枢纽"}`);
+  }
+  if (ackS.length) {
+    L.push(`已认领 ${ackS.length} 处（不算问题，但仍留在报告里）：${ackS.slice(0, 5).map(sigDesc).join("；")}${ackS.length > 5 ? " 等" : ""}`);
   }
   L.push(F.analyzer_ran
     ? `analyzer 独立眼线：${(F.analyzer_unused || []).length ? (F.analyzer_unused.length + " 条 unused 警告（明细 findings.json）") : "无警告"}。`
@@ -345,29 +363,67 @@ document.querySelectorAll("#deads .cluster").forEach(el => el.addEventListener("
   cy.fit(n, 200);
 }));
 
-// ---- 结构异常：import 环（文件级/板块级）——环在扩展时最容易越缠越大 ----
-const S = F.structure || {cycles_file: [], cycles_module: []};
-const structItems = [
-  ...S.cycles_file.map(g => ({title:`文件环 · ${g.length} 个文件互相可达`, detail:g.map(x=>x.split("/").pop()).join(" ↔ "), files:g, mod:null})),
-  ...S.cycles_module.map(p => ({title:`板块环 · ${modLabel(p[0])} ↔ ${modLabel(p[1])}`, detail:`${p[0]} ↔ ${p[1]}`, files:null, mod:p}))
-];
-document.getElementById("structs").innerHTML = structItems.length ? structItems.map((s,i)=>
-  `<div class="cluster" data-i="${i}" style="border-left:3px solid #22d3ee"><b>环 ${String(i+1).padStart(2,"0")} · ${s.title}</b><span class="loc">${s.detail}</span></div>`).join("")
+// ---- 架构红线：声明式规则（违规 = 声明过的方向被踩）----
+const R = F.rules || {exists:false, deny_declared:0, violations:[], violations_count:0,
+                      orphan_deny:[], orphan_acks:[], verdict:"undeclared"};
+const verTag = R.verdict === "violated"
+  ? `<span style="color:#f85149">✗ 违规 ${R.violations_count} 处</span>`
+  : R.verdict === "pass"
+  ? `<span style="color:#7ee787">✓ 已声明的 ${R.deny_declared} 条红线全过</span>`
+  : R.verdict === "stale"
+  ? `<span style="color:#d8a834">⚠ 规则空转：有红线/认领指向已不存在的板块或信号——那部分判不了（不是通过）</span>`
+  : `<span style="color:#d8a834">? 未声明规则——判不了架构（这不是通过）</span>`;
+let rHtml = `<div class="hint">${verTag}</div>`;
+if ((R.violations || []).length) {
+  // 按规则分组：同一条红线的理由只说一次（11 条违规重复 11 遍理由 = 噪音）
+  const byRule = new Map();
+  R.violations.forEach(v => { const k = v.rule || "未编号"; if (!byRule.has(k)) byRule.set(k, []); byRule.get(k).push(v); });
+  byRule.forEach((vs, k) => {
+    rHtml += `<div class="hint" style="color:#f85149">红线 ${k}：${vs[0].why || "（规则没写理由）"} · 违规 ${vs.length} 处</div>`;
+    vs.slice(0, 8).forEach(v => {
+      rHtml += `<div class="cluster" data-r="${R.violations.indexOf(v)}" style="border-left:3px solid #f85149"><b>${(v.from_file||"").split("/").pop()} → ${(v.to_file||"").split("/").pop()}</b><span class="loc">${v.from_file}</span><span class="loc">${v.to_file}</span></div>`;
+    });
+    if (vs.length > 8) rHtml += `<div class="hint">这条另有 ${vs.length - 8} 处，明细见 findings.json</div>`;
+  });
+}
+if ((R.orphan_deny||[]).length) rHtml += `<div class="hint" style="color:#d8a834">⚠ ${R.orphan_deny.length} 条红线指向已不存在的板块：${R.orphan_deny.map(d=>d.missing.join("/")).join("、")}——空转的红线比没有红线更危险</div>`;
+if ((R.orphan_acks||[]).length) rHtml += `<div class="hint" style="color:#d8a834">⚠ ${R.orphan_acks.length} 条认领指向已消失的信号（空洞认领）：${R.orphan_acks.map(a=>String(a.key)).join("、")}</div>`;
+if (!R.exists) rHtml += `<div class="hint">写法：--set-rule "deny: 板块A -> 板块B = 为什么"（只写 vibe-lens 自己的规则库，目标仓只读）</div>`;
+document.getElementById("rules").innerHTML = rHtml;
+document.querySelectorAll("#rules .cluster").forEach(el => el.addEventListener("click", ()=>{
+  const v = R.violations[+el.dataset.r];
+  const sel = cy.nodes().filter(n => [v.from_file, v.to_file].includes(n.id()));
+  if (sel.length) { cy.elements().addClass("dimmed"); sel.removeClass("dimmed").addClass("focusN"); cy.fit(sel, 160); }
+  showInfo(`<h3>架构红线现场</h3><div class="row">${v.from_file} → ${v.to_file}</div><div class="dim2">${v.why||""}</div>${AG(`架构红线：${v.from_module} 的 ${v.from_file} import 了 ${v.to_module} 的 ${v.to_file}，而规则说这条方向不许（理由：${v.why||"未写"}）。请判断该断哪一头：让 ${v.from_file} 改走回调/接口倒置，还是这条红线本来就该放宽（那就把理由写清、再改规则库）。`)}`);
+}));
+
+// ---- 结构标识：环与枢纽（信号流；认领过的不算待处理，但仍留在名单里）----
+const SIG = F.signals || [];
+const openSig = SIG.filter(s => !s.acked), ackedSig = SIG.filter(s => s.acked);
+const sigLabel = s => s.kind === "hub" ? `枢纽 · 被 ${s.fan_in} 个文件直接引用`
+  : s.kind === "cycle-module" ? `板块环 · ${modLabel(s.pair[0])} ↔ ${modLabel(s.pair[1])}`
+  : `文件环 · ${s.pair.length} 个文件互相可达`;
+const sigDetail = s => s.kind === "hub" ? s.file : s.pair.join(" ↔ ");
+const sigPrompt = s => s.kind === "hub"
+  ? AG(`项目里 ${s.file} 是枢纽：被 ${s.fan_in} 个文件直接 import。请判断它该拆（谁该留在外面、怎么切接口），还是本来就该是枢纽——是的话把理由写进规则库认领它：--set-rule "ack-hub: ${s.file} = 为什么"（认领不是闭嘴，理由要能被人读）。`)
+  : AG(`项目里 ${s.pair.join(" 与 ")} 形成 import 环（互相可达）。请判断该用回调/接口倒置把环断开（指明谁该依赖谁），还是两者本是一体该合并；告诉我理由和你要动的位置。若是设计如此，写进规则库认领：--set-rule "ack-cycle: ${s.pair.join(" | ")} = 为什么"。`);
+document.getElementById("structs").innerHTML = (openSig.length || ackedSig.length)
+  ? openSig.map((s,i)=>`<div class="cluster" data-s="${i}" style="border-left:3px solid #22d3ee"><b>${sigLabel(s)}</b><span class="loc">${sigDetail(s)}</span></div>`).join("")
+    + (ackedSig.length ? `<div class="hint">已认领 ${ackedSig.length} 处（不算问题，理由：${ackedSig.slice(0,3).map(s=>s.why||"").join("；")}${ackedSig.length>3?" 等":""}）</div>` : "")
   : "<div class='hint'>无 ✅</div>";
 document.querySelectorAll("#structs .cluster").forEach(el => el.addEventListener("click", ()=>{
-  const s = structItems[+el.dataset.i];
-  if (s.files) {
-    const sel = cy.nodes().filter(n => s.files.includes(n.id()) && !n.data("mod"));
-    cy.elements().addClass("dimmed"); sel.removeClass("dimmed").addClass("focusN");
-    cy.fit(sel, 160);
-    showInfo(`<h3>import 环现场</h3><div class="dim2">${s.files.join(" ↔ ")}</div>${AG(`项目里 ${s.files.join(" 与 ")} 形成 import 环（互相可达）。请判断该用回调/接口倒置把环断开（指明谁该依赖谁），还是两者本是一体该合并；告诉我理由和你要动的位置。`)}`);
+  const s = openSig[+el.dataset.s];
+  if (!s) return;
+  if (s.kind === "hub") {
+    const n = cy.getElementById(s.file);
+    if (n && n.length) { cy.elements().addClass("dimmed"); n.removeClass("dimmed").addClass("focusN"); cy.fit(n, 200); }
   } else {
-    const [a, b] = s.mod;
-    const sel = cy.nodes().filter(n => [a, b].includes(n.data("mod")));
-    cy.elements().addClass("dimmed"); sel.removeClass("dimmed");
-    cy.fit(sel, 120);
-    showInfo(`<h3>板块环现场</h3><div class="row">${modLabel(a)} 与 ${modLabel(b)} 互相引用</div>${AG(`板块 ${a} 与板块 ${b} 互相 import（板块级环）。请判断：该用回调/接口倒置断开（说明谁在上谁在下），还是这两块本是一体该合并；给出理由。`)}`);
+    const sel = s.kind === "cycle-module"
+      ? cy.nodes().filter(n => s.pair.includes(n.data("mod")))
+      : cy.nodes().filter(n => s.pair.includes(n.id()) && !n.data("mod"));
+    if (sel.length) { cy.elements().addClass("dimmed"); sel.removeClass("dimmed").addClass("focusN"); cy.fit(sel, 160); }
   }
+  showInfo(`<h3>${sigLabel(s)}</h3><div class="dim2">${sigDetail(s)}</div>${sigPrompt(s)}`);
 }));
 
 // ---- analyzer 眼线：dart analyze 的独立举报（与图判据互不替代）----
