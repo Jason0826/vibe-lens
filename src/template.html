@@ -523,15 +523,24 @@ function runReverse(rawKw) {
     return;
   }
   const top = hits.slice(0, 5);
+  // 遍历用的边与命令行反查同一份（lib + 脚本 + 测试都算依赖者），否则同一个问题两个答案
   const byTarget = {};
-  G.edges.forEach(e => { (byTarget[e.target] = byTarget[e.target] || []).push(e.source); });
-  const seed = new Set(top.map(h => h.f)), seen = new Set(seed), queue = [...seed];
+  ((SRC && SRC.edge_list) || []).forEach(e => { (byTarget[e[1]] = byTarget[e[1]] || []).push(e[0]); });
+  const testSet = new Set((SRC && SRC.test_files) || []);
+  const sideSet = new Set((SRC && SRC.side_files) || []);
+  // 闭包从**全部命中**出发（不是只列出的前 5 个）。注意与命令行口径一致的一点：
+  // 一个命中文件如果被另一个命中文件 import，它也算"波及"（命令行就是这么算的）——
+  // 所以这里不排除种子，只排除"自己"。
+  const seed = new Set(hits.map(h => h.f));
+  const reach = new Set(), queue = [...seed];
   while (queue.length) {
     const cur = queue.pop();
-    (byTarget[cur] || []).forEach(s => { if (!seen.has(s)) { seen.add(s); queue.push(s); } });
+    (byTarget[cur] || []).forEach(s => { if (s !== cur && !reach.has(s)) { reach.add(s); queue.push(s); } });
   }
-  const impact = [...seen].filter(x => !seed.has(x));
-  const tests = ((SRC.test_imports || []).filter(t => t.imports.some(x => seen.has(x)))).map(t => t.file);
+  const impactAll = [...reach];
+  const tests = impactAll.filter(x => testSet.has(x));
+  const impactSide = impactAll.filter(x => sideSet.has(x));          // 脚本：只计数（图上没有节点）
+  const impact = impactAll.filter(x => !testSet.has(x) && !sideSet.has(x)); // lib：画在图上
   cy.elements().removeClass("focusN focusE impN impE").addClass("dimmed");
   const hitNodes = cy.nodes().filter(n => seed.has(n.id()));
   const impNodes = cy.nodes().filter(n => impact.indexOf(n.id()) !== -1);
@@ -550,7 +559,7 @@ function runReverse(rawKw) {
     <div class="row">命中 ${hits.length} 个文件${hits.length > top.length ? `（列前 ${top.length}，余 ${hits.length - top.length} 个被舍）` : ""}
       <span class="dim2">· 亮的是命中，半亮的是被波及</span></div>
     <div class="dim2">${hitLines}</div>
-    <div class="row">改了它们会碰到 ${impact.length} 个文件（反向 import 闭包，含传递）</div>
+    <div class="row">改了它们会碰到 ${impact.length + impactSide.length} 个文件（反向 import 闭包，含传递${impactSide.length ? `；其中 ${impactSide.length} 个是 tool/bin 脚本，不在图上` : ""}）</div>
     <div class="row">会被波及的测试 ${tests.length} 个</div>
     <div class="dim2">${testLines}</div>
     ${AG(`项目里「${kwRaw}」落在 ${top.map(h => h.f).join("、")}；改这几个文件会波及 ${impact.length} 个文件、${tests.length} 个测试。请先确认这条链对不对，再动手；动手前告诉我你要改哪一处、会影响谁。`)}`);

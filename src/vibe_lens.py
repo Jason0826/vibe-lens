@@ -107,16 +107,20 @@ RULES_VERSION = 1
 # 总量超上限就不内嵌，界面降级成只搜路径——降级要如实写在页面上，不许静默少一块能力。
 SEARCH_EMBED_LIMIT = 8 * 1024 * 1024
 
-def build_search_index(lib_texts, test_imports, limit: int = SEARCH_EMBED_LIMIT):
-    """给界面用的搜索索引：{文件: 源码} + 测试对 lib 的 import 关系。
-    总量超上限时不内嵌，带 reason 返回（界面据此降级并说明，规则 18 取舍可见）。"""
+def build_search_index(lib_texts, edges, test_files, side_files, limit: int = SEARCH_EMBED_LIMIT):
+    """给界面用的搜索索引：{文件: 源码} + **与命令行反查同一份依赖边**（lib/脚本/测试都在内）。
+    总量超上限时不内嵌，带 reason 返回（界面据此降级并说明，规则 18 取舍可见）。
+    为什么连脚本和测试的边也带：命令行 --trace 的波及面就是这么算的，页面少一块就会给出
+    两个不同的数——同一个问题两个答案，比没有答案更糟。"""
     total = sum(len(t.encode("utf-8")) for t in lib_texts.values())
-    base = {"bytes": total, "limit": limit, "files": len(lib_texts), "tests": len(test_imports)}
+    base = {"bytes": total, "limit": limit, "files": len(lib_texts),
+            "tests": len(test_files), "scripts": len(side_files), "edges": len(edges)}
     if total > limit:
         return dict(base, embedded=False,
                     reason=f"源码共 {total / 1048576:.1f} MB，超过内嵌上限 {limit / 1048576:.0f} MB"
                            "——本页只搜路径；内容反查请用命令行 --trace")
-    return dict(base, embedded=True, texts=dict(sorted(lib_texts.items())), test_imports=test_imports)
+    return dict(base, embedded=True, texts=dict(sorted(lib_texts.items())),
+                edge_list=edges, test_files=sorted(test_files), side_files=sorted(side_files))
 
 def default_rules_path(repo: Path) -> Path:
     return RULES_DIR / f"{Path(repo).name}.json"
@@ -766,15 +770,18 @@ def scan_package(repo, pkg, pkg_name, analyze, fileset, owner, pkg_libs):
 
     # 源码只读一次：行数、沙盘内嵌搜索都用它（别为了两个用途读两遍）
     lib_texts = {rel(f): f.read_text(encoding="utf-8", errors="replace") for f in lib_files}
-    # 测试 → lib 的 import 关系：界面反查要回答"改这个会波及哪些测试"，图上没有测试节点，
-    # 所以这份关系单独带走（只存边，不存测试源码）
-    test_imports = []
-    for tf in test_roots:
-        text = tf.read_text(encoding="utf-8", errors="replace")
-        tg = {t for t in (resolve_spec(tf, m.group(1), lib, pkg_name, pkg_libs)
-                          for m in DIRECTIVE_RE.finditer(text)) if t in fileset}
-        if tg:
-            test_imports.append({"file": rel(tf), "imports": sorted(rel(t) for t in tg)})
+    # 搜索用边 = 与命令行反查同一份：lib 的边已在 edges 里；脚本与测试的边在这里补上
+    # （脚本/测试不在图上，但它们是依赖者——口径不一致就会给出两个不同的波及面）
+    ext = set(lib_files) | set(standalone) | set(test_roots)
+    search_edges = sorted({(rel(a), rel(b)) for a, ts in edges.items() for b in ts})
+    for ef in standalone + test_roots:
+        text = ef.read_text(encoding="utf-8", errors="replace")
+        for m in DIRECTIVE_RE.finditer(text):
+            t = resolve_spec(ef, m.group(1), lib, pkg_name, pkg_libs)
+            if t in ext and t != ef:
+                search_edges.append((rel(ef), rel(t)))
+    test_files = [rel(f) for f in test_roots]
+    side_files = [rel(f) for f in standalone]
 
     nodes = []
     for f in lib_files:
@@ -800,7 +807,8 @@ def scan_package(repo, pkg, pkg_name, analyze, fileset, owner, pkg_libs):
         "clones_human": human, "clones_generated_count": len(generated),
         "analyzer_unused": warnings, "analyzer_error": err,
         "graph": {"nodes": nodes, "edges": edges_out},
-        "lib_texts": lib_texts, "test_imports": test_imports,
+        "lib_texts": lib_texts, "search_edges": search_edges,
+        "test_files": test_files, "side_files": side_files,
     }
 
 # ---------- 主入口 ----------
@@ -893,8 +901,11 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     findings["signals"] = signals
     # 沙盘反查要用的源码索引：给界面用，不进 findings.json 的明细（那里只记规模与是否内嵌）
     search = build_search_index({k: v for p in packages for k, v in p["lib_texts"].items()},
-                                [t for p in packages for t in p["test_imports"]])
-    findings["search"] = {k: search[k] for k in ("embedded", "bytes", "limit", "files", "tests")}
+                                [e for p in packages for e in p["search_edges"]],
+                                [f for p in packages for f in p["test_files"]],
+                                [f for p in packages for f in p["side_files"]])
+    findings["search"] = {k: search[k] for k in
+                          ("embedded", "bytes", "limit", "files", "tests", "scripts", "edges")}
     if not search["embedded"]:
         findings["search"]["reason"] = search["reason"]
     fp_after = fingerprint(repo)

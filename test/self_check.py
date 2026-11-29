@@ -382,10 +382,10 @@ check("沙盘反查入口存在（build_search_index）", hasattr(vibe_lens, "bu
 
 if hasattr(vibe_lens, "build_search_index"):
     over = vibe_lens.build_search_index({"lib/a.dart": "x" * 100},
-                                       [{"file": "test/t.dart", "imports": ["lib/a.dart"]}], limit=10)
+                                       [("test/t.dart", "lib/a.dart")], ["test/t.dart"], [], limit=10)
     check("源码超限时不内嵌且带降级原因（不静默少一块能力）",
           over["embedded"] is False and over["reason"] and over["files"] == 1, str(over))
-    fit = vibe_lens.build_search_index({"lib/a.dart": "abc"}, [], limit=10 ** 6)
+    fit = vibe_lens.build_search_index({"lib/a.dart": "abc"}, [], [], [], limit=10 ** 6)
     check("源码未超限时内嵌全部文本（反查能在页面里当场跑）",
           fit["embedded"] is True and fit["texts"] == {"lib/a.dart": "abc"}, str(fit))
 
