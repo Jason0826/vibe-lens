@@ -20,7 +20,16 @@
   #kickoffBtn:hover { background:#164e63; color:#7ff0ff; }
   #main { flex:1; display:flex; min-height:0; position:relative; }
   #map { flex:1; }
-  #rail { width:330px; background:var(--panel); border-left:1px solid var(--line); padding:12px; overflow-y:auto; }
+  /* 板块视图：绝对定位占满地图区（右侧给 330px 的右栏让位），避免 flex 隐藏时算出 0 尺寸 */
+  #modmap { position:absolute; left:0; top:0; right:330px; bottom:0; display:none; }
+  #main.mode-module #map { display:none; }
+  #main.mode-module #modmap { display:block; }
+  #viewToggle { display:flex; gap:0; margin-left:10px; border:1px solid #22d3ee55; border-radius:6px; overflow:hidden; }
+  #viewToggle button { background:#0b1420; color:#8aa0bb; border:0; padding:4px 10px; font-size:11.5px; cursor:pointer;
+                       font-family:"Segoe UI","Microsoft YaHei",sans-serif; }
+  #viewToggle button.on { background:#0e2a3a; color:#7ff0ff; }
+  #viewToggle button + button { border-left:1px solid #22d3ee33; }
+  #rail { width:330px; margin-left:auto; background:var(--panel); border-left:1px solid var(--line); padding:12px; overflow-y:auto; }
   #rail h2 { font-size:12px; letter-spacing:2px; color:var(--cyan); margin:12px 0 8px; }
   .cluster { border:1px solid var(--line); border-radius:8px; padding:9px 11px; margin:6px 0; cursor:pointer; transition:all .18s ease; }
   .cluster:hover { border-color:var(--amber); background:#f59e0b14; transform:translateX(-3px); box-shadow:0 4px 16px #0009; }
@@ -56,11 +65,14 @@
   <span class="stat">死码<b id="c4" class="warn">0</b></span>
   <span class="stat" id="audit" style="color:var(--dim);font-size:11px"></span>
   <input id="q" placeholder="反查：这个功能在哪（如 夸克 / play）" autocomplete="off">
+  <span id="viewToggle"><button data-v="module">板块</button><button data-v="file">文件</button></span>
+  <button id="edgeBtn" onclick="toggleEdges()" title="默认只画聚焦节点的连线，避免满屏交叉">连线：聚焦</button>
   <button id="kickoffBtn" onclick="openKickoff()">📋 项目开工单</button>
   <span class="stamp" id="stamp"></span>
 </div>
 <div id="main">
   <div id="map"></div>
+  <div id="modmap"></div>
   <div id="reset" style="position:fixed;right:346px;bottom:42px;background:#0a1220f2;border:1px solid var(--cyan);border-radius:6px;padding:6px 14px;cursor:pointer;color:#22d3ee;font-size:12px;z-index:60" onclick="clearFocus()">⤢ 回主视图</div>
   <div id="info"><span class="x" onclick="clearFocus()">✕</span><div id="info-body"></div></div>
   <div id="rail">
@@ -86,7 +98,7 @@
   <span class="dot" style="background:#3b6ea5"></span>活
   <span class="dot" style="background:#e5534b"></span>死码候选
   <span class="dot" style="background:#d8a834"></span>仅测试引用
-  <span class="dot" style="background:transparent;border:2px solid #f59e0b;width:6px;height:6px"></span><b>橙圈 = 参与克隆</b>（可与死码叠加：红点+橙圈 = 既死又在被抄）· 框=板块 · 线=import
+  <span class="dot" style="background:transparent;border:2px solid #f59e0b;width:6px;height:6px"></span><b>橙圈 = 参与克隆</b>（可与死码叠加：红点+橙圈 = 既死又在被抄）· 框=板块 · 线=import（**默认只画聚焦节点的线**，点「连线：聚焦」可全开）
 </div>
 <script>
 const G = __DATA__, F = __FINDINGS__, STAMP = __STAMP__, SRC = __SRC__;
@@ -170,11 +182,13 @@ const cy = cytoscape({ container: document.getElementById("map"),
     { selector:"node.focusN", style:{ "border-width":3.5, "border-color":"#ffe9b0", "border-style":"solid",
       "underlay-opacity":0, "z-index":99, "font-size":12, "color":"#fff3d6" } },
     { selector:"edge.focusE", style:{ "line-color":"#f59e0b", "target-arrow-color":"#f59e0b", width:2.5,
-      "underlay-color":"#f59e0b", "underlay-opacity":0.25, "underlay-padding":5, "z-index":98 } },
+      opacity:1, "underlay-color":"#f59e0b", "underlay-opacity":0.25, "underlay-padding":5, "z-index":98 } },
     // 反查的"被波及"：要能一眼和"命中"区分（命中是暖白实心，波及是青色描边、半亮）
     { selector:"node.impN", style:{ "border-width":2, "border-color":"#22d3ee", "border-style":"dashed",
       "border-opacity":0.9, opacity:0.85, "text-opacity":0.7 } },
-    { selector:"edge.impE", style:{ "line-color":"#22d3ee", "target-arrow-color":"#22d3ee", "line-opacity":0.5 } },
+    { selector:"edge.impE", style:{ "line-color":"#22d3ee", "target-arrow-color":"#22d3ee", opacity:0.75 } },
+    // 默认"连线：聚焦"——不聚焦时边几乎隐形，满屏交叉就没了；聚焦/反查时再亮起来
+    { selector:"edge.quiet", style:{ opacity:0.04, "text-opacity":0 } },
   ],
   layout:{ name:"preset", fit:true, padding:70, animate:false } });
 
@@ -498,6 +512,7 @@ const QEL = document.getElementById("q");
 const SEARCH_TEXTS = (SRC && SRC.embedded) ? SRC.texts : null;
 
 function runReverse(rawKw) {
+  if (currentView !== "file") setView("file");
   const kwRaw = String(rawKw || "").trim();
   const kw = kwRaw.toLowerCase();
   if (!kw) { clearFocus(); return; }
@@ -549,7 +564,7 @@ function runReverse(rawKw) {
   // 波及面上的边也点亮（看得见"谁往谁流"），其余线保持暗
   cy.edges().filter(e => (seed.has(e.target().id()) || impact.indexOf(e.target().id()) !== -1)
                          && (seed.has(e.source().id()) || impact.indexOf(e.source().id()) !== -1))
-    .removeClass("dimmed").addClass("impE");
+    .removeClass("dimmed quiet").addClass("impE");
   const fitSel = hitNodes.union(impNodes);
   if (fitSel.length) cy.fit(fitSel, 120);
   const hitLines = top.map(h => `· ${h.f} <span class="dim2">[${(h.pathHit ? "路径" : "")}${(h.occ ? (h.pathHit ? " + " : "") + "内容 " + h.occ + " 处" : "")}]</span>`).join("<br>");
@@ -570,10 +585,140 @@ QEL.addEventListener("keydown", e => {
   if (e.key === "Enter") { clearTimeout(qTimer); runReverse(QEL.value); }
   if (e.key === "Escape") { QEL.value = ""; clearFocus(); }
 });
+// ---- 两个视图 + 连线开关：先看"分几块"（板块视图），点一块再下钻到文件 ----
+let currentView = "file", edgesFull = false;
+const mainEl = document.getElementById("main");
+function toggleEdges(force) {
+  edgesFull = (force === undefined) ? !edgesFull : force;
+  if (edgesFull) cy.edges().removeClass("quiet"); else cy.edges().addClass("quiet");
+  document.getElementById("edgeBtn").textContent = "连线：" + (edgesFull ? "全部" : "聚焦");
+}
+function setView(v) {
+  currentView = v;
+  mainEl.classList.toggle("mode-module", v === "module");
+  document.querySelectorAll("#viewToggle button").forEach(b => b.classList.toggle("on", b.dataset.v === v));
+  setTimeout(() => {
+    if (v === "module") { modCy.resize(); modCy.fit(modCy.elements(), 70); }
+    else { cy.resize(); }
+  }, 40);
+}
+document.querySelectorAll("#viewToggle button").forEach(b => b.addEventListener("click", () => setView(b.dataset.v)));
+// 右栏任何点击前先切到文件视图（否则在隐藏容器上 fit 会飞掉）
+document.getElementById("rail").addEventListener("click", () => { if (currentView !== "file") setView("file"); }, true);
+
+// 板块图：模块=一张卡，边=板块之间的依赖（粗=条数多），红虚线=互相引用（环）
+const modOf = {}, modStat = {};
+G.nodes.forEach(n => {
+  modOf[n.id] = n.module;
+  const s = modStat[n.module] = modStat[n.module] || { dead: 0, testonly: 0, ok: 0 };
+  if (n.status === "orphan" || n.status === "dead") s.dead++;
+  else if (n.status === "testonly") s.testonly++;
+  else s.ok++;
+});
+const agg = {};
+G.edges.forEach(e => {
+  const a = modOf[e.source], b = modOf[e.target];
+  if (a && b && a !== b) { const k = a + "\u0000" + b; agg[k] = (agg[k] || 0) + 1; }
+});
+const cycMod = new Set(((F.structure || {}).cycles_module || []).map(p => p.join("\u0000")));
+const outMap = {};
+Object.keys(agg).forEach(k => { const [a, b] = k.split("\u0000"); (outMap[a] = outMap[a] || new Set()).add(b); });
+const depth = {}, modKeys = (F.modules || []).map(m => m.module);
+// 分层：先把板块图按强连通分量（环）收成一个点，再在 DAG 上算"到下游的层数"。
+// 有环时直接算会一直涨、把坐标撑到几万像素——收成 SCC 后层数才有界，左=被依赖的底座、右=上层。
+const modAdj = {}, modRadj = {};
+modKeys.forEach(m => { modAdj[m] = []; modRadj[m] = []; });
+Object.keys(agg).forEach(k => {
+  const [a, b] = k.split("\u0000");
+  if (modAdj[a] && modAdj[b]) { modAdj[a].push(b); modRadj[b].push(a); }
+});
+const ord = [], seen0 = new Set();
+function dfs1(u) {
+  seen0.add(u);
+  modAdj[u].forEach(v => { if (!seen0.has(v)) dfs1(v); });
+  ord.push(u);
+}
+modKeys.forEach(m => { if (!seen0.has(m)) dfs1(m); });
+const comp = {}, comps = [];
+ord.slice().reverse().forEach(m => {
+  if (comp[m] !== undefined) return;
+  const k = comps.length; comps.push([]);
+  (function dfs2(u) { comp[u] = k; comps[k].push(u); modRadj[u].forEach(v => { if (comp[v] === undefined) dfs2(v); }); })(m);
+});
+const compLayer = {};
+function layerOf(c) {
+  if (compLayer[c] !== undefined) return compLayer[c];
+  compLayer[c] = 0;                    // 递归哨兵：SCC 图是 DAG，这里只是防意外
+  let best = 0;
+  comps[c].forEach(m => modAdj[m].forEach(v => {
+    if (comp[v] !== undefined && comp[v] !== c) best = Math.max(best, layerOf(comp[v]) + 1);
+  }));
+  compLayer[c] = best;
+  return best;
+}
+modKeys.forEach(m => { depth[m] = layerOf(comp[m]); });
+const byDepth = {};
+modKeys.forEach(m => (byDepth[depth[m]] = byDepth[depth[m]] || []).push(m));
+const modPos = {};
+Object.keys(byDepth).forEach(d => {
+  const list = byDepth[d].sort((a, b) => ((F.modules.find(x => x.module === b) || {}).lines || 0)
+                                    - ((F.modules.find(x => x.module === a) || {}).lines || 0));
+  list.forEach((m, i) => { modPos[m] = { x: 200 + (+d) * 400, y: 150 + i * 150 }; });
+});
+const modEls = modKeys.map(m => {
+  const meta = (F.modules || []).find(x => x.module === m) || { files: 0, lines: 0 };
+  const st = modStat[m] || { dead: 0, testonly: 0, ok: 0 };
+  const health = st.dead ? "dead" : st.testonly ? "testonly" : "ok";
+  const duty = LB[m] ? shortLbl(LB[m].text) : "未标注职责";
+  return { group: "nodes", classes: health, data: { id: "M|" + m, key: m,
+           label: modLabel(m) + "\n" + meta.files + " 文件 · " + meta.lines + " 行\n" + duty },
+           position: modPos[m] || { x: 0, y: 0 } };
+});
+const modEdges = Object.keys(agg).map(k => {
+  const [a, b] = k.split("\u0000"), n = agg[k];
+  return { group: "edges", classes: cycMod.has(k) ? "cyc" : "", data: { id: "E|" + k,
+           source: "M|" + a, target: "M|" + b, w2: 1 + Math.min(6, Math.log2(n + 1) * 2) } };
+});
+const modCy = cytoscape({
+  container: document.getElementById("modmap"), elements: modEls.concat(modEdges),
+  wheelSensitivity: 0.2, style: [
+    { selector: "node", style: { shape: "round-rectangle", width: 268, height: 96,
+      "background-color": "#0d1a30", "background-opacity": 0.95, "border-width": 2, "border-color": "#22d3ee99",
+      label: "data(label)", "text-wrap": "wrap", "text-max-width": 250, color: "#e6eefb", "font-size": 12.5,
+      "text-valign": "center", "text-halign": "center", "line-height": 1.35,
+      "font-family": '"Segoe UI","Microsoft YaHei",sans-serif' } },
+    { selector: "node.dead", style: { "border-color": "#e5534b", "background-color": "#1b0f14" } },
+    { selector: "node.testonly", style: { "border-color": "#d8a834", "background-color": "#1a1508" } },
+    { selector: "edge", style: { width: "data(w2)", "line-color": "#38bdf8aa", "target-arrow-color": "#38bdf8cc",
+      "target-arrow-shape": "vee", "arrow-scale": 0.9, "curve-style": "bezier", opacity: 0.75 } },
+    { selector: "edge.cyc", style: { "line-color": "#f59e0bcc", "target-arrow-color": "#f59e0b", "line-style": "dashed" } },
+    { selector: "node.hl", style: { "border-width": 3.5, "border-color": "#ffe9b0", "underlay-color": "#f59e0b",
+      "underlay-opacity": 0.25, "underlay-padding": 10 } },
+  ],
+  layout: { name: "preset", fit: true, padding: 95 },
+});
+modCy.on("tap", "node", e => {
+  const key = e.target.data("key");
+  setView("file");
+  const kids = cy.nodes().filter(n => n.data("module") === key);
+  if (!kids.length) return;
+  cy.elements().addClass("dimmed").removeClass("quiet");
+  kids.removeClass("dimmed");
+  cy.edges().filter(ed => kids.contains(ed.source()) && kids.contains(ed.target()))
+    .removeClass("dimmed").addClass("focusE");
+  cy.fit(kids, 120);
+  showInfo(`<h3>板块 ${modLabel(key)}</h3>
+    <div class="row">${(modStat[key] || {}).ok || 0} 个活文件 · ${(modStat[key] || {}).dead || 0} 个死码候选 · ${(modStat[key] || {}).testonly || 0} 个仅测试引用</div>
+    <div class="dim2">${key}</div>
+    <div class="dim2">职责：${LB[key] ? LB[key].text : "未标注（用 --set-label 写一句）"}</div>`);
+});
+setView("module");
+toggleEdges(false);
+
 // 无头验交互：URL 带 #trace=关键词 时自动跑一次（截图证明这条链真的通）
 if (location.hash.indexOf("#trace=") === 0) setTimeout(() => {
   const kw = decodeURIComponent(location.hash.slice(7));
-  QEL.value = kw; runReverse(kw);
+  QEL.value = kw; setView("file"); runReverse(kw);
 }, 600);
 </script>
 </body>
