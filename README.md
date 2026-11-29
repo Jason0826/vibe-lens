@@ -14,7 +14,7 @@ python src/vibe_lens.py --repo <路径> --no-analyze   # 跳过 dart analyze（�
 python src/vibe_lens.py --repo <路径> --set-label "ui/lib/src/pages=全部页面容器" --label-by "agent:xxx"
 #   --set-label 可重复；--label-by 留名（谁说的）；--labels 指定别的标注库路径
 
-# 功能反查（只读查询：这句话的功能在哪、改它会碰到谁；不写任何产物，1 秒内）
+# 功能反查（只读查询：这句话的功能在哪、改它会碰到谁；不写任何产物，约 1 秒）
 python src/vibe_lens.py --repo <路径> --trace "线路"
 python src/vibe_lens.py --repo <路径> --trace "线路" --trace-json   # 同一份结果给机器
 ```
@@ -189,12 +189,12 @@ python src/vibe_lens.py --repo <路径> --trace "线路" --trace-json   # 同一
 | 结构体检 v0.1 | **板块收拢**（≤2 文件的目录并入真实存在的父板块，koi 18→12 块、13 文件收拢可见；板块归属进 graph 节点，图和机器读同一份）+ **import 环检测**（文件级 SCC + 板块级互相引用 → 右栏"结构异常"名单 + 开工单携带；koi 实测文件级 1 / 板块级 4）。修一真 bug：父级目录无直接文件时不并（防小目录溶进远房祖先）。枢纽肥大/越权穿透需声明意图才不误报，归池内声明式规则 | ✅ 2026-11-28 |
 | 只读审计 | `scan()` 产物目录越界即 `ValueError`（边界 6 变机器判据，self_check 第 9 项**红先于绿**）；扫描前后对目标仓全部 .dart/pubspec 做字节+修改时间指纹对比，`findings.scan_stats` 记录读数，顶栏徽章与开工单每次可见（koi 实测 165 文件指纹一致 / 写 0 字节） | ✅ 2026-11-28 |
 | 语义标注 v0.1 | 板块"各管什么"：`--set-label 板块=职责`（`--label-by` 留名），标注库在 vibe-lens 家 `labels/<仓库名>.json`（键=仓内相对目录，换机不丢；**目标仓一个字节不写**，标注路径落进目标仓同样 `ValueError`）。`findings.labels` 给覆盖数/未标注清单/**陈旧标注**（指向已消失板块）；图上板块框带职责短名、体量条每块带职责、开工单带整段职责 + 未标注清单 + 写入命令；信息卡显示标注人与时间。self_check 第 10–14 项（贴错板块会红、陈旧标注要红、坏 JSON 必须抛），mutate_check 加 M4"标注错位"——个数对、位置错必须被抓住。首份真实标注：koi 12/12 板块 | ✅ 2026-11-28 |
-| 功能反查 v0.1 | `--trace "关键词"`：命中文件（**只扫 lib/**，路径/内容打分、路径优先；最多列 5、其余报数）+ 反向 import 闭包（**范围 = 这个包全部 dart 文件：lib/ + tool/ + bin/ + test/ + integration_test/**，含传递依赖；测试单列）+ **枢纽/生成物标记**（被 ≥10 个文件引用就点名，免得答案被 contract/generated 带偏）；只读、不写产物、约 1 秒，`--trace-json` 给机器。自检 28 项（+14），其中"反向闭包必须覆盖 tool/ 脚本"做过变异反证：把 tool/bin 从反向图里拿掉，这条必红；变异 M5 证明"答案跟着 import 图变"（掐断 api→store，若仍报传递到 main 就是没牙）。koi 实测（2026-11-29 12:53）：夸克 → 8 命中 / **61** 个文件（其中 17 个是 tool 脚本）/ 51 测试；线路 → 8 / 70 / 56；play → 39 命中（列 5）/ 79 / 61 | ✅ 2026-11-29 |
+| 功能反查 v0.1 | `--trace "关键词"`：命中文件（**只扫 lib/**，路径/内容打分、路径优先；最多列 5、其余报数）+ 反向 import 闭包（**范围 = 这个包全部 dart 文件：lib/ + tool/ + bin/ + test/ + integration_test/**，含传递依赖；测试单列）+ **枢纽/生成物标记**（被 ≥10 个文件引用就点名，免得答案被 contract/generated 带偏）；只读、不写产物、约 1 秒，`--trace-json` 给机器。自检 29 项（+15），其中"反向闭包必须覆盖 tool/ 与 bin/ 脚本"做过变异反证：把 tool/bin 从反向图里拿掉，这条必红；变异 M5 证明"答案跟着 import 图变"（掐断 api→store，若仍报传递到 main 就是没牙）。koi 实测（2026-11-29 12:53）：夸克 → 8 命中 / **61** 个文件（其中 17 个是 tool 脚本）/ 51 测试；线路 → 8 / 70 / 56；play → 39 命中（列 5）/ 79 / 61 | ✅ 2026-11-29 |
 
 ## 自检
 
 ```powershell
-python test/self_check.py    # 28 项断言 / 0.5 秒（2026-11-29 实测）；克隆行号必须能回源验证
+python test/self_check.py    # 29 项断言 / 0.5 秒（2026-11-29 实测）；克隆行号必须能回源验证
 python test/mutate_check.py  # 测试的牙齿：五处变异必须全红 / 3.3 秒（M5 = 反查答案必须跟着 import 图变）
 ```
 

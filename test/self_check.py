@@ -142,11 +142,15 @@ if hasattr(vibe_lens, "trace_query"):
         "lib/core.dart": "String coreFn() => 'TOOLWORD';\n",
         "lib/generated/g.dart": "/// TOOLWORD 由生成器写入\nconst g = 1;\n",
         "tool/probe.dart": "import '../lib/core.dart';\nvoid main() {}\n",
+        "bin/run.dart": "import 'package:wide/core.dart';\nvoid main() {}\n",
         "test/core_test.dart": "import 'package:wide/core.dart';\nvoid main() {}\n",
     })
     tr5 = vibe_lens.trace_query(troot, "TOOLWORD")
-    check("反向闭包覆盖 tool/ 脚本（只算 lib 会漏掉它们）",
-          tr5["impact"]["files"] == ["wide/tool/probe.dart"], str(tr5["impact"]))
+    check("反向闭包覆盖 tool/ 与 bin/ 脚本（只算 lib 会漏掉它们）",
+          tr5["impact"]["files"] == ["wide/bin/run.dart", "wide/tool/probe.dart"], str(tr5["impact"]))
+    check("fan_in 含脚本/测试，但另外记下其中几个是它们（数字要对得上账）",
+          [(h["fan_in"], h["fan_in_side"]) for h in tr5["hits"]
+           if h["file"] == "wide/lib/core.dart"] == [(3, 3)], str(tr5["hits"]))
     check("受影响的测试单列，不混进业务文件数字",
           tr5["impact"]["tests"] == ["wide/test/core_test.dart"], str(tr5["impact"]))
     check("生成物命中被标记（lib/generated/g.dart）",

@@ -250,11 +250,16 @@ def trace_query(repo, keyword, limit: int = TRACE_LIMIT):
         owner, _ = assign_modules(lib_files, rel)
         pkg_hits = trace_hits(lib_files, kw, rel)
         by_rel = {rel(f): f for f in lib_files}
+        lib_set = set(lib_files)
         for h in pkg_hits:
             h["module"] = owner.get(h["file"], "/")
             # fan_in = 直接被几个文件 import。数字大的那是枢纽（生成物/契约/客户端），
             # 它命中是因为"到处都提到它"，不代表功能长在那儿——不标出来，答案会被枢纽带偏。
-            h["fan_in"] = len(imported_by.get(by_rel[h["file"]], ()))
+            # fan_in 含脚本与测试的引用，所以另记 fan_in_side：不然"被 16 个文件引用"
+            # 和下面影响面那句"范围 lib/ + tool/ + bin/"放在一起对不上账。
+            importers = imported_by.get(by_rel[h["file"]], ())
+            h["fan_in"] = len(importers)
+            h["fan_in_side"] = sum(1 for f in importers if f not in lib_set)
             h["generated"] = GEN_SEGMENT in "/" + h["file"]
         hits.extend(pkg_hits)
 
@@ -317,10 +322,12 @@ def print_trace(tr):
         tags = []
         if h["generated"]:
             tags.append("生成物")
+        refs = (f"被 {h['fan_in']} 个文件直接引用"
+                + (f"，含 {h['fan_in_side']} 个脚本/测试" if h["fan_in_side"] else ""))
         if h["fan_in"] >= TRACE_HUB_FANIN:
-            tags.append(f"枢纽：被 {h['fan_in']} 个文件直接引用")
+            tags.append("枢纽：" + refs)
         elif h["fan_in"]:
-            tags.append(f"被 {h['fan_in']} 个文件直接引用")
+            tags.append(refs)
         print(f'    - {h["file"]}  [{h["module"]}] {h["lines"]} 行  ← {why}'
               + (f"  （{'·'.join(tags)}）" if tags else ""))
     imp = tr["impact"]
