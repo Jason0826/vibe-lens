@@ -240,8 +240,13 @@ function kickoffBrief(){
       ? `${R2.violations_count} 处违规、涉及 ${R2.files_in_violation} 个文件——这是"声明过的方向"被踩了，动手前先看：`
       : "0 处违规（只对已声明的红线负责；没声明的方向仍然判不了）。"));
     (R2.violations || []).slice(0, 8).forEach(v => L.push(`  · ${v.from_file} → ${v.to_file}（${v.why || ""}）`));
+    if (R2.verdict === "stale") L.push("  ⚠ 规则空转：有红线/认领指向已不存在的板块或信号——那部分判不了（不是通过）。");
+    if (R2.excepted_count) L.push(`  · 另有 ${R2.excepted_count} 处被 except 放行（pass 只对剩下的负责）。`);
     if ((R2.orphan_deny || []).length) {
       L.push(`  ⚠ ${R2.orphan_deny.length} 条红线指向已不存在的板块（${R2.orphan_deny.map(d => d.missing.join("/")).join("、")}）——空转的红线比没有红线更危险。`);
+    }
+    if ((R2.orphan_acks || []).length) {
+      L.push(`  ⚠ ${R2.orphan_acks.length} 条空洞认领（指向已消失的信号）：${R2.orphan_acks.map(a => String(a.key)).join("、")}。`);
     }
   } else {
     L.push("架构规则：一条红线都没立——架构方向判不了（不是通过）。立红线：--set-rule \"deny: 板块A -> 板块B = 为什么\"。");
@@ -372,7 +377,7 @@ const verTag = R.verdict === "violated"
   ? `<span style="color:#7ee787">✓ 已声明的 ${R.deny_declared} 条红线全过</span>`
   : R.verdict === "stale"
   ? `<span style="color:#d8a834">⚠ 规则空转：有红线/认领指向已不存在的板块或信号——那部分判不了（不是通过）</span>`
-  : `<span style="color:#d8a834">? 未声明红线——架构方向判不了（这不是通过）${R.acks_declared ? "；已认领 " + R.acks_declared + " 处信号，但认领不等于方向声明" : ""}</span>`;
+  : `<span style="color:#d8a834">? 未声明红线——架构方向判不了（这不是通过）${R.signals_acked ? "；已认领 " + R.signals_acked + " 处信号，但认领不等于方向声明" : ""}</span>`;
 let rHtml = `<div class="hint">${verTag}</div>`;
 if ((R.violations || []).length) {
   // 按规则分组：同一条红线的理由只说一次（11 条违规重复 11 遍理由 = 噪音）
@@ -404,9 +409,11 @@ const sigLabel = s => s.kind === "hub" ? `枢纽 · 被 ${s.fan_in} 个文件直
   : s.kind === "cycle-module" ? `板块环 · ${modLabel(s.pair[0])} ↔ ${modLabel(s.pair[1])}`
   : `文件环 · ${s.pair.length} 个文件互相可达`;
 const sigDetail = s => s.kind === "hub" ? s.file : s.pair.join(" ↔ ");
-const sigPrompt = s => s.kind === "hub"
-  ? AG(`项目里 ${s.file} 是枢纽：被 ${s.fan_in} 个文件直接 import。请判断它该拆（谁该留在外面、怎么切接口），还是本来就该是枢纽——是的话把理由写进规则库认领它：--set-rule "ack-hub: ${s.file} = 为什么"（认领不是闭嘴，理由要能被人读）。`)
-  : AG(`项目里 ${s.pair.join(" 与 ")} 形成 import 环（互相可达）。请判断该用回调/接口倒置把环断开（指明谁该依赖谁），还是两者本是一体该合并；告诉我理由和你要动的位置。若是设计如此，写进规则库认领：--set-rule "ack-cycle: ${s.pair.join(" | ")} = 为什么"。`);
+const sigPrompt = s => {
+  if (s.kind === "hub") return AG(`项目里 ${s.file} 是枢纽：被 ${s.fan_in} 个文件直接 import。请判断它该拆（谁该留在外面、怎么切接口），还是本来就该是枢纽——是的话把理由写进规则库认领它：--set-rule "ack-hub: ${s.file} = 为什么"（认领不是闭嘴，理由要能被人读）。`);
+  const kind = s.kind === "cycle-file" ? "ack-cycle-file" : "ack-cycle";
+  return AG(`项目里 ${s.pair.join(" 与 ")} 形成 import 环（互相可达）。请判断该用回调/接口倒置把环断开（指明谁该依赖谁），还是两者本是一体该合并；告诉我理由和你要动的位置。若是设计如此，写进规则库认领：--set-rule "${kind}: ${s.pair.join(" | ")} = 为什么"。`);
+};
 document.getElementById("structs").innerHTML = (openSig.length || ackedSig.length)
   ? openSig.map((s,i)=>`<div class="cluster" data-s="${i}" style="border-left:3px solid #22d3ee"><b>${sigLabel(s)}</b><span class="loc">${sigDetail(s)}</span></div>`).join("")
     + (ackedSig.length ? `<div class="hint">已认领 ${ackedSig.length} 处（不算问题，理由：${ackedSig.slice(0,3).map(s=>s.why||"").join("；")}${ackedSig.length>3?" 等":""}）</div>` : "")

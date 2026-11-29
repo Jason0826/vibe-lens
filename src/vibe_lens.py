@@ -107,8 +107,9 @@ RULES_VERSION = 1
 def default_rules_path(repo: Path) -> Path:
     return RULES_DIR / f"{Path(repo).name}.json"
 
-def load_rules(path: Path):
-    """规则库。文件不存在 = 没声明（返回 None）；读坏/缺字段/版本不认识 = 抛错。两种事不许混（规则 11）。"""
+def load_rules(path: Path, repo_name: str = None):
+    """规则库。文件不存在 = 没声明（返回 None）；读坏/缺字段/版本不认识 = 抛错。两种事不许混（规则 11）。
+    repo_name 给了就校验文件属于谁——两份同名 checkout 或拷来的规则文件不该静默套到别的仓上。"""
     path = Path(path)
     if not path.exists():
         return None
@@ -116,9 +117,14 @@ def load_rules(path: Path):
         data = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as e:
         raise ValueError(f"规则文件不是合法 JSON：{path} -> {e}")
+    if not isinstance(data, dict):
+        raise ValueError(f"规则文件顶层必须是对象：{path}")
     ver = data.get("version", RULES_VERSION)
     if ver != RULES_VERSION:
         raise ValueError(f"规则库版本 {ver} 不认识（本工具只认 {RULES_VERSION}）——别猜，先升工具")
+    if repo_name and data.get("repo") and data["repo"] != repo_name:
+        raise ValueError(f"这份规则库属于 {data['repo']!r}，不是 {repo_name!r}：{path}"
+                         "——别把别的仓的红线套到这个仓上")
     deny, acks = data.get("deny", []), data.get("acks", [])
     if not isinstance(deny, list) or not isinstance(acks, list):
         raise ValueError(f"规则文件的 deny / acks 必须是数组：{path}")
@@ -129,48 +135,66 @@ def load_rules(path: Path):
         if not isinstance(tos, list):
             raise ValueError(f"deny 规则的 to 必须是数组：{r!r}")
         if "except" in r and not isinstance(r["except"], list):
-            raise ValueError(f"deny 规则的 except 必须是数组（文件名 glob 列表）：{r!r}")
+            raise ValueError(f"deny 规则的 except 必须是数组（仓内相对路径的 glob 列表）：{r!r}")
     for a in acks:
         if a.get("kind") not in ("cycle-module", "cycle-file", "hub"):
             raise ValueError(f"认领的 kind 只会是 cycle-module / cycle-file / hub：{a!r}")
         if not str(a.get("why") or "").strip():
             raise ValueError(f"认领必须写理由（why）：{a!r}")
-        if a["kind"] == "hub" and not a.get("file"):
-            raise ValueError(f"hub 认领要给 file：{a!r}")
-        if a["kind"] != "hub" and not (isinstance(a.get("pair"), list) and len(a["pair"]) == 2):
-            raise ValueError(f"环认领要给 pair 两项：{a!r}")
+        if a["kind"] == "hub":
+            if not str(a.get("file") or "").strip():
+                raise ValueError(f"hub 认领要给 file（非空路径）：{a!r}")
+            continue
+        pair = a.get("pair")
+        if not (isinstance(pair, list) and len(pair) >= 2 and all(str(x).strip() for x in pair)):
+            raise ValueError(f"{a['kind']} 认领要给 pair（板块环正好两项；文件环把环里文件都写上）: {a!r}")
+        if a["kind"] == "cycle-module" and len(pair) != 2:
+            raise ValueError(f"板块环只能两项（A | B）：{a!r}")
     return data
 
 def parse_rule_arg(raw: str):
     """--set-rule 的写法（一条命令一条规则）：
-         deny: A -> B[,C] = 为什么这条红线存在      （可选继续写  | except: glob1,glob2）
-         ack-cycle: A | B = 为什么这个环是设计如此
-         ack-cycle-file: a.dart | b.dart = 同上
+         deny: A -> B[,C] |except: glob1,glob2 = 为什么这条红线存在
+         ack-cycle: A | B = 为什么这个板块环是设计如此（正好两项）
+         ack-cycle-file: a.dart | b.dart [| c.dart …] = 为什么这个文件环是设计如此
+                        （find_sccs 报的 SCC 里有几个文件就写几个）
          ack-hub: 文件路径 = 为什么它该是枢纽
-    """
+    `|except:` 有位置要求（必须在 = 前）；放错位置、写空、少项都抛错——不许静默失效。"""
     head, sep, why = raw.partition("=")
-    if not sep or not why.strip():
+    if not sep:
         raise ValueError(f"--set-rule 必须带「= 理由」，收到：{raw!r}")
-    body, _, tail = head.partition("|except:")
+    if "|except:" in why:
+        raise ValueError(f"|except: 要写在「= 理由」前面（放后面会静默失效）：{raw!r}")
+    why = why.strip()
+    if not why:
+        raise ValueError(f"--set-rule 的理由不能为空（没有理由的红线不是红线）：{raw!r}")
+    body, has_except, tail = head.partition("|except:")
     kind, _, payload = body.partition(":")
     kind, payload = kind.strip(), payload.strip()
-    excepts = [g.strip() for g in tail.split(",") if g.strip()]
-    why = why.strip()
+    excepts = [g.strip() for g in tail.split(",") if g.strip()] if has_except else []
+    if has_except and not excepts:
+        raise ValueError(f"|except: 后面要跟至少一个仓内相对路径 glob：{raw!r}")
     if kind == "deny":
         fr, arrow, to = payload.partition("->")
         if not arrow or not fr.strip() or not to.strip():
             raise ValueError(f"deny 要写成 「deny: A -> B[,C] = 理由」，收到：{raw!r}")
+        if "|" in to:
+            raise ValueError(f"deny 的 to 里别写 |（那是认领的分隔符）：{raw!r}")
         return {"kind": "deny", "from": fr.strip(),
                 "to": [t.strip() for t in to.split(",") if t.strip()],
                 "except": excepts, "why": why}
-    if kind in ("ack-cycle", "ack-cycle-file", "ack-hub"):
-        if kind == "ack-hub":
-            return {"kind": "hub", "file": payload, "why": why}
-        a, bar, b = payload.partition("|")
-        if not bar or not a.strip() or not b.strip():
-            raise ValueError(f"{kind} 要写成 「{kind}: A | B = 理由」，收到：{raw!r}")
+    if kind == "ack-hub":
+        if not payload or "|" in payload:
+            raise ValueError(f"ack-hub 要写成 「ack-hub: 文件路径 = 理由」，收到：{raw!r}")
+        return {"kind": "hub", "file": payload, "why": why}
+    if kind in ("ack-cycle", "ack-cycle-file"):
+        parts = [p.strip() for p in payload.split("|") if p.strip()]
+        if len(parts) < 2 or (kind == "ack-cycle" and len(parts) != 2):
+            raise ValueError(f"{kind} 要写成 「{kind}: A | B = 理由」"
+                             + ("（板块环正好两项）" if kind == "ack-cycle" else "（文件环把环里文件都写上）")
+                             + f"，收到：{raw!r}")
         return {"kind": "cycle-module" if kind == "ack-cycle" else "cycle-file",
-                "pair": [a.strip(), b.strip()], "why": why}
+                "pair": parts, "why": why}
     raise ValueError(f"不认识的规则类型 {kind!r}（deny / ack-cycle / ack-cycle-file / ack-hub）")
 
 def set_rule(path: Path, repo: Path, raw: str, by: str):
@@ -179,8 +203,8 @@ def set_rule(path: Path, repo: Path, raw: str, by: str):
         raise ValueError("set_rule 必须给 by（规则要留名，规则 7）")
     item = parse_rule_arg(raw)
     path = Path(path)
-    data = load_rules(path) or {"repo": Path(repo).name, "version": RULES_VERSION,
-                               "deny": [], "acks": []}
+    data = load_rules(path, Path(repo).name) or {"repo": Path(repo).name, "version": RULES_VERSION,
+                                                "deny": [], "acks": []}
     data["version"] = RULES_VERSION
     at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     if item["kind"] == "deny":
@@ -227,7 +251,7 @@ def evaluate_rules(rules, modules, nodes, edges, cycles_file, cycles_module, pat
     mod_of = {n["id"]: n["module"] for n in nodes}
     deny = (rules or {}).get("deny", [])
     acks = (rules or {}).get("acks", [])
-    violations, orphan_deny = [], []
+    violations, orphan_deny, excepted = [], [], 0
     for r in deny:
         tos = list(r["to"])
         missing = [m for m in [r["from"], *tos] if m not in known]
@@ -240,6 +264,7 @@ def evaluate_rules(rules, modules, nodes, edges, cycles_file, cycles_module, pat
             if mod_of.get(a) != r["from"] or mod_of.get(b) not in tos:
                 continue
             if any(fnmatch.fnmatch(a, g) for g in r.get("except") or []):
+                excepted += 1   # 例外放行了多少条必须报出来：全 pass 且没有这个数，就是不可复核
                 continue
             violations.append({"rule": r.get("id"), "from_file": a, "to_file": b,
                                "from_module": r["from"], "to_module": mod_of.get(b),
@@ -291,6 +316,8 @@ def evaluate_rules(rules, modules, nodes, edges, cycles_file, cycles_module, pat
         "deny_declared": len(deny), "violations": violations,
         "violations_count": len(violations),
         "files_in_violation": len({v["from_file"] for v in violations}),
+        # 被 except 放行的条数：pass 必须能被复核——否则一条 `|except: *` 就能造出无法检查的"全过"
+        "excepted_count": excepted,
         "orphan_deny": orphan_deny,
         "acks_declared": len(acks), "acks_applied": len(used), "orphan_acks": orphan_acks,
         "hub_threshold": HUB_FANIN,
@@ -316,23 +343,40 @@ def fingerprint(repo: Path):
 
 # ---------- import 图 ----------
 
-def resolve_spec(f, spec, lib, pkg_name):
-    """把一条 import 的 spec 解析成仓内文件；解析不到（dart: / 别的包）返回 None。
-    依赖图和反查共用这一条——两份解析迟早分叉（规则 6）。"""
+def guard_paths(repo, out_dir=None, labels_path=None, rules_path=None):
+    """产物/标注/规则三类写入面都不许落在被测仓内部（边界 6）。
+    唯一判定点：scan() 与 main() 写盘之前都先过这一关——**先校验再写**，
+    否则 `--set-rule --rules <仓内路径>` 会先把文件写进目标仓，再抛错（评审判定：破坏了零写入承诺）。"""
+    repo = Path(repo).resolve()
+    for what, p in (("产物目录", out_dir), ("标注库", labels_path), ("规则库", rules_path)):
+        if p is None:
+            continue
+        p = Path(p).resolve()
+        if p.is_relative_to(repo):
+            raise ValueError(f"{what}不能落在被测仓库内部（边界 6：对目标仓零写入）: {p} ⊆ {repo}")
+
+def resolve_spec(f, spec, lib, pkg_name, pkg_libs=None):
+    """把一条 import 的 spec 解析成仓内文件；解析不到（dart: / 仓外的包）返回 None。
+    依赖图和反查共用这一条——两份解析迟早分叉（规则 6）。
+    pkg_libs 给了就能解析**跨包** import：多包仓里"包 A 的 pages 不许 import 包 B 的 ui"
+    正是主要写法，图里没有跨包边就只能给出假的"全过"（评审判定）。"""
     if spec.startswith("dart:"):
         return None
     if spec.startswith("package:"):
         p, _, rest = spec[len("package:"):].partition("/")
-        return (lib / rest).resolve() if p == pkg_name else None
+        target_lib = lib if p == pkg_name else (pkg_libs or {}).get(p)
+        return (target_lib / rest).resolve() if target_lib is not None else None
     return (f.parent / spec).resolve()
 
-def analyze_imports(repo, pkg, lib, pkg_name, fileset):
+def analyze_imports(repo, pkg, lib, pkg_name, fileset, pkg_libs=None, sources=None):
+    """建边。fileset = 允许成为目标的**全仓**文件集；sources = 这一轮要读的文件（默认 = fileset）。
+    两者分开是因为跨包：一个包的边要对齐全仓解析，但只该读这个包自己的文件（否则每包都算一遍全仓）。"""
     edges, imported_by = {}, defaultdict(set)
-    for f in fileset:
+    for f in (sources if sources is not None else fileset):
         text = f.read_text(encoding="utf-8", errors="replace")
         targets = set()
         for m in DIRECTIVE_RE.finditer(text):
-            t = resolve_spec(f, m.group(1), lib, pkg_name)
+            t = resolve_spec(f, m.group(1), lib, pkg_name, pkg_libs)
             if t in fileset and t != f:
                 targets.add(t)
         edges[f] = targets
@@ -371,8 +415,10 @@ def assign_modules(lib_files, rel):
         del files_of[d]
     return {x: d for d, fs in files_of.items() for x in fs}, merged
 
-def find_sccs(edges, rel):
-    """文件级 import 环：Kosaraju 强连通分量，>1 才是环。环在扩展时最容易越缠越大。"""
+def find_sccs(edges):
+    """import 环：Kosaraju 强连通分量，>1 才是环。键原样返回（这里是仓内相对路径）。
+    在**全仓**的边上算：跨包的环（包 A 的板块 ↔ 包 B 的板块）也算得出来。
+    环在扩展时最容易越缠越大，所以它是最该先被看见的那个信号。"""
     adj, radj, nodes = defaultdict(list), defaultdict(list), set()
     for a, ts in edges.items():
         for b in ts:
@@ -384,7 +430,7 @@ def find_sccs(edges, rel):
         for v in adj[u]:
             if v not in seen: dfs(v)
         order.append(u)
-    for u in nodes:
+    for u in sorted(nodes):
         if u not in seen: dfs(u)
     comp = {}
     def dfsr(u, c):
@@ -396,7 +442,7 @@ def find_sccs(edges, rel):
         if u not in comp: c += 1; dfsr(u, c)
     groups = defaultdict(list)
     for u, k in comp.items(): groups[k].append(u)
-    return [sorted(rel(f) for f in gs) for gs in groups.values() if len(gs) > 1]
+    return sorted(sorted(gs) for gs in groups.values() if len(gs) > 1)
 
 # ---------- 功能反查：关键词 → 命中文件 → 反向 import 闭包 → 受影响的测试 ----------
 # 回答"这功能在哪、改它会碰到谁"。**只做到文件级**：方法级的跨语言调用链要给每门语言写一套
@@ -661,15 +707,18 @@ def js_gate(html_path):
 
 # ---------- 单包扫描 ----------
 
-def scan_package(repo, pkg, pkg_name, analyze):
+def scan_package(repo, pkg, pkg_name, analyze, fileset, owner, pkg_libs):
+    """扫一个包。fileset / owner / pkg_libs 是**全仓视角**：
+    跨包 import（package:别的包/…）也必须成边，否则"包 A 的 pages 不许 import 包 B 的 ui"
+    这类红线永远找不到违规、直接判 pass（评审判定：假的通过）。"""
     lib = pkg / "lib"
     if not lib.is_dir():
         return None
     lib_files = dart_files(lib)
     if not lib_files:
         return None
-    fileset = set(lib_files)
-    edges, imported_by = analyze_imports(repo, pkg, lib, pkg_name, fileset)
+    edges, imported_by = analyze_imports(repo, pkg, lib, pkg_name, fileset, pkg_libs,
+                                         sources=lib_files)
     main_file = (lib / "main.dart").resolve()
 
     test_roots = dart_files(pkg / "test") + dart_files(pkg / "integration_test")
@@ -693,17 +742,6 @@ def scan_package(repo, pkg, pkg_name, analyze):
     clones = find_clones(lib_files, rel)
     human = [c for c in clones if not c["all_generated"]]
     generated = [c for c in clones if c["all_generated"]]
-
-    owner, mods_merged = assign_modules(lib_files, rel)
-    mout = defaultdict(set)
-    for a, ts in edges.items():
-        ma = owner.get(rel(a))
-        for b in ts:
-            mb = owner.get(rel(b))
-            if ma and mb and ma != mb:
-                mout[ma].add(mb)
-    cyc_mods = sorted((x, y) for x in mout for y in mout[x]
-                      if x < y and x in mout.get(y, set()))
 
     warnings, err = (None, None)
     if analyze:
@@ -729,9 +767,6 @@ def scan_package(repo, pkg, pkg_name, analyze):
         "test_only": [rel(f) for f in test_only],
         "standalone_scripts": [rel(f) for f in standalone],
         "clones_human": human, "clones_generated_count": len(generated),
-        "modules_merged": mods_merged,
-        "cycles_file": find_sccs(edges, rel),
-        "cycles_module": cyc_mods,
         "analyzer_unused": warnings, "analyzer_error": err,
         "graph": {"nodes": nodes, "edges": edges_out},
     }
@@ -741,19 +776,23 @@ def scan_package(repo, pkg, pkg_name, analyze):
 def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rules_path: Path = None):
     repo = repo.resolve()
     out_dir = Path(out_dir).resolve()
-    if out_dir.is_relative_to(repo):
-        raise ValueError(f"产物目录不能在被测仓库内部（边界 6：对目标仓零写入）: {out_dir} ⊆ {repo}")
     labels_path = Path(labels_path).resolve() if labels_path else default_labels_path(repo)
-    if labels_path.is_relative_to(repo):
-        raise ValueError(f"标注库不能落在被测仓库内部（边界 6：标注也是我们的，不往病人家里写）: {labels_path}")
     rules_path = Path(rules_path).resolve() if rules_path else default_rules_path(repo)
-    if rules_path.is_relative_to(repo):
-        raise ValueError(f"规则库不能落在被测仓库内部（边界 6：规则是我们的判据，不往病人家里写）: {rules_path}")
+    guard_paths(repo, out_dir=out_dir, labels_path=labels_path, rules_path=rules_path)
     label_data = load_labels(labels_path)
     label_map = label_data["labels"] if label_data else {}
-    rule_data = load_rules(rules_path)
+    rule_data = load_rules(rules_path, repo.name)
     fp_before = fingerprint(repo)
-    packages = [r for r in (scan_package(repo, p, n, analyze) for p, n in find_packages(repo)) if r]
+    # 全仓视角的依赖图：先把所有包与它们的 lib 收齐，再逐包建边——
+    # 这样 package:别的包/… 也成边（跨包红线才判得出来），板块归属也只有一个来源。
+    rel = lambda p: rel_repo(p, repo)
+    pkg_defs = find_packages(repo)
+    pkg_libs = {name: (p / "lib") for p, name in pkg_defs if (p / "lib").is_dir()}
+    all_lib = [f for lib in pkg_libs.values() for f in dart_files(lib)]
+    global_owner, mods_merged = assign_modules(all_lib, rel)
+    fileset = set(all_lib)
+    packages = [r for r in (scan_package(repo, p, n, analyze, fileset, global_owner, pkg_libs)
+                            for p, n in pkg_defs) if r]
     merged_clones = sorted([c for p in packages for c in p["clones_human"]], key=lambda c: -c["span"])
     findings = {
         "repo": str(repo), "packages": [p["name"] for p in packages],
@@ -789,13 +828,27 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
         # 陈旧标注 = 标注库指向已不存在的板块（改造/搬家后的漂移信号，必须点名）
         "orphan_labels": sorted(k for k in label_map if k not in known),
     }
-    findings["modules_merged"] = sum(p["modules_merged"] for p in packages)
-    findings["structure"] = {"cycles_file": [c for p in packages for c in p["cycles_file"]],
-                             "cycles_module": [c for p in packages for c in p["cycles_module"]]}
+    findings["modules_merged"] = mods_merged
+    # 环在全仓的边上算：跨包的环（包 A 的板块 ↔ 包 B 的板块）也必须看得见。
+    all_edges = [e for p in packages for e in p["graph"]["edges"]]
+    edges_rel = defaultdict(set)
+    for e in all_edges:
+        edges_rel[e["source"]].add(e["target"])
+    mout = defaultdict(set)
+    for a, ts in edges_rel.items():
+        ma = global_owner.get(a)
+        for b in ts:
+            mb = global_owner.get(b)
+            if ma and mb and ma != mb:
+                mout[ma].add(mb)
+    findings["structure"] = {
+        "cycles_file": find_sccs(edges_rel),
+        "cycles_module": sorted((x, y) for x in mout for y in mout[x]
+                                if x < y and x in mout.get(y, set())),
+    }
     # 声明式架构规则：红线（deny）+ 认领（ack）。信号流给界面读，structure 里保留原始环数据。
     rules_out, signals = evaluate_rules(
-        rule_data, findings["modules"], all_nodes,
-        [e for p in packages for e in p["graph"]["edges"]],
+        rule_data, findings["modules"], all_nodes, all_edges,
         findings["structure"]["cycles_file"], findings["structure"]["cycles_module"],
         rules_path, repo.name)
     findings["rules"] = rules_out
@@ -868,6 +921,13 @@ def main():
             print_trace(tr)
         return
     labels_path = Path(args.labels) if args.labels else default_labels_path(repo.resolve())
+    rules_path = Path(args.rules) if args.rules else default_rules_path(repo.resolve())
+    out_dir = Path(args.out) if args.out else Path(__file__).resolve().parent.parent / "out" / repo.name
+    # 先校验再写：三类写入面都不许落在目标仓里（评审判定：先写后校验 = 281 字节真的写进了病人）
+    try:
+        guard_paths(repo, out_dir=out_dir, labels_path=labels_path, rules_path=rules_path)
+    except ValueError as e:
+        sys.exit(str(e))
     if args.set_label:
         items = {}
         for raw in args.set_label:
@@ -877,15 +937,14 @@ def main():
             items[mod.strip()] = text.strip()
         written = set_labels(labels_path, repo, items, by=args.label_by)
         print(f"标注已写入 {labels_path}（共 {len(written['labels'])} 条）")
-    rules_path = Path(args.rules) if args.rules else default_rules_path(repo.resolve())
     if args.set_rule:
+        data = None
         for raw in args.set_rule:
             try:
                 data = set_rule(rules_path, repo, raw, by=args.rule_by)
             except ValueError as e:
                 sys.exit(str(e))
         print(f"规则已写入 {rules_path}（{len(data['deny'])} 条红线 / {len(data['acks'])} 条认领）")
-    out_dir = Path(args.out) if args.out else Path(__file__).resolve().parent.parent / "out" / repo.name
     f = scan(repo, out_dir, analyze=not args.no_analyze, labels_path=labels_path, rules_path=rules_path)
 
     t = f["totals"]
@@ -906,10 +965,13 @@ def main():
         why = ("没声明规则" if not rd["exists"]
                else f"规则库里 0 条红线（只有 {rd['acks_declared']} 条认领——认领不等于方向声明）")
         print(f"架构规则 {why} → 架构方向判不了（不是通过）——{rules_path}")
+        if rd["orphan_acks"] or rd["orphan_deny"]:
+            print(f"  另有空转：陈旧规则 {len(rd['orphan_deny'])} 条 / 空洞认领 {len(rd['orphan_acks'])} 条")
         print('  写法：--set-rule "deny: 板块A -> 板块B = 为什么"；认领信号：--set-rule "ack-hub: 文件 = 为什么"')
     else:
         print(f"架构规则 {rd['deny_declared']} 条红线 → 违规 {rd['violations_count']} 处"
               + (f"（涉及 {rd['files_in_violation']} 个文件）" if rd["violations_count"] else "")
+              + (f"，被 except 放行 {rd['excepted_count']} 处" if rd["excepted_count"] else "")
               + (f"，陈旧规则 {len(rd['orphan_deny'])} 条（指向的板块已不存在）" if rd["orphan_deny"] else ""))
         if rd["verdict"] == "stale":
             print("  判定 stale：有红线/认领指向已不存在的板块或信号——那部分判不了（不是通过）")

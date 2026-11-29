@@ -225,16 +225,22 @@ if hasattr(vibe_lens, "evaluate_rules"):
         # a 板块里三个文件：只有 one 违规，three 被 except 放行
         "lib/a/one.dart": ("String one() => 'ONE';\n" if healed
                            else "import '../b/uno.dart';\nString one() => 'ONE';\n"),
-        "lib/a/two.dart": "String two() => 'TWO';\n",
+        # two 跨包 import 另一个包：这条边图里必须有，否则跨包红线只能给出假的"全过"（评审判定）
+        "lib/a/two.dart": "import 'package:subpkg/deep.dart';\nString two() => 'TWO';\n",
         "lib/a/three.dart": "import '../b/tres.dart';\nString three() => 'THREE';\n",
         # b 板块：uno 反过来 import a/one（所以有一对环），并被 c 的 10 个文件引用（所以是枢纽）
         "lib/b/uno.dart": "import '../a/one.dart';\nString uno() => 'UNO';\n",
         "lib/b/dos.dart": "String dos() => 'DOS';\n",
         "lib/b/tres.dart": "String tres() => 'TRES';\n",
+        # d 板块：三个文件互相引用 = 3 文件环（认领必须能收三项，不是只收两项）
+        "lib/d/p.dart": "import 'q.dart';\nString p() => 'P';\n",
+        "lib/d/q.dart": "import 'r.dart';\nString q() => 'Q';\n",
+        "lib/d/r.dart": "import 'p.dart';\nString r() => 'R';\n",
     }
     rfiles.update({f"lib/c/x{i:02d}.dart": f"import '../b/uno.dart';\nString x{i}() => 'X';\n"
                    for i in range(1, 11)})
     _pkg(rroot / "rulesfix", "rulesfix", rfiles)
+    _pkg(rroot / "rulesfix" / "subpkg", "subpkg", {"lib/deep.dart": "String deep() => 'DEEP';\n"})
     rrepo = rroot / "rulesfix"
 
     def rscan(rules_file):
@@ -254,12 +260,15 @@ if hasattr(vibe_lens, "evaluate_rules"):
                 "ack-hub: lib/b/uno.dart = 夹具里的中枢，10 个文件引它，认领",
                 "ack-hub: lib/nowhere.dart = 空洞认领（信号不存在）",
                 "ack-cycle: lib/a | lib/b = 两个工具板块互为回调，故意的",
-                "ack-cycle-file: lib/a/one.dart | lib/b/uno.dart = 同上，文件级也认领"):
+                "ack-cycle-file: lib/a/one.dart | lib/b/uno.dart = 同上，文件级也认领",
+                "ack-cycle-file: lib/d/p.dart | lib/d/q.dart | lib/d/r.dart = 三文件环也认领"):
         vibe_lens.set_rule(rfile, rrepo, raw, by="test")
     f_r = rscan(rfile)
     viol = [(v["from_file"], v["to_file"]) for v in f_r["rules"]["violations"]]
     check("红线违规被抓（a/one → b/uno），except 的 a/three 不报",
           viol == [("lib/a/one.dart", "lib/b/uno.dart")], str(viol))
+    check("被 except 放行几条要报出来（pass 才可复核，不许 `|except: *` 造出无法检查的全过）",
+          f_r["rules"]["excepted_count"] == 1, str(f_r["rules"]["excepted_count"]))
     check("有红线被踩 → verdict violated",
           f_r["rules"]["verdict"] == "violated", str(f_r["rules"]["verdict"]))
     check("陈旧规则被点名（指向的板块已不存在）",
@@ -268,11 +277,22 @@ if hasattr(vibe_lens, "evaluate_rules"):
     hubbed = [s for s in f_r["signals"] if s["kind"] == "hub" and s["file"] == "lib/b/uno.dart"]
     check("枢纽按扇入阈值检出（lib 内 12 个文件引用）且认领生效",
           bool(hubbed) and hubbed[0]["fan_in"] == 12 and hubbed[0]["acked"] is True, str(hubbed))
-    check("认领后的环仍在 signals 里（带理由），不算待处理",
-          all(s["acked"] for s in f_r["signals"]) and f_r["rules"]["signals_open"] == 0,
-          str(f_r["signals"]))
+    three = [s for s in f_r["signals"] if s["kind"] == "cycle-file" and len(s.get("pair") or []) == 3]
+    check("3 个文件的环也能认领（认领不是只收两项）",
+          bool(three) and three[0]["acked"] is True, str(three))
+    check("signals 完整：1 板块环 + 2 文件环 + 1 枢纽，且全部已认领",
+          sorted(s["kind"] for s in f_r["signals"]) == ["cycle-file", "cycle-file", "cycle-module", "hub"]
+          and all(s["acked"] for s in f_r["signals"]) and f_r["rules"]["signals_open"] == 0,
+          str([(s["kind"], s.get("pair") or s.get("file"), s["acked"]) for s in f_r["signals"]]))
     check("空洞认领被点名（认领的枢纽不存在）",
           [a["id"] for a in f_r["rules"]["orphan_acks"]] == ["A2"], str(f_r["rules"]["orphan_acks"]))
+
+    cross = Path(tempfile.mkdtemp()) / "cross.json"
+    vibe_lens.set_rule(cross, rrepo, "deny: lib/a -> subpkg/lib = 跨包红线：a 不许碰另一个包的 lib",
+                       by="test")
+    cross_v = [(v["from_file"], v["to_file"]) for v in rscan(cross)["rules"]["violations"]]
+    check("跨包红线能判（package:别的包/… 也成边），不是假的 pass",
+          cross_v == [("lib/a/two.dart", "subpkg/lib/deep.dart")], str(cross_v))
 
     only_ack = Path(tempfile.mkdtemp()) / "only_ack.json"
     vibe_lens.set_rule(only_ack, rrepo, "ack-hub: lib/b/uno.dart = 只认领、不立红线", by="test")
@@ -306,6 +326,35 @@ if hasattr(vibe_lens, "evaluate_rules"):
     except ValueError:
         ver_ok = True
     check("不认识的规则库版本必须抛（不许猜着跑）", ver_ok)
+
+    foreign = Path(tempfile.mkdtemp()) / "foreign.json"
+    foreign.write_text(json.dumps({"repo": "别的仓", "version": 1, "deny": [], "acks": []}),
+                       encoding="utf-8")
+    try:
+        rscan(foreign)
+        foreign_ok = False
+    except ValueError:
+        foreign_ok = True
+    check("规则库属于别的仓时必须抛（拷来的红线不许静默套过来）", foreign_ok)
+
+    for bad_arg, label in (("ack-hub: = 空文件名的认领", "认领缺文件路径"),
+                           ("ack-cycle: lib/a | lib/b | lib/c = 板块环写三项", "板块环只收两项"),
+                           ("ack-cycle: lib/a = 只写一项", "认领少一半"),
+                           ("deny: lib/a -> lib/b = 理由 |except: lib/a/three.dart",
+                            "|except 写到 = 后面（会静默失效）")):
+        try:
+            vibe_lens.parse_rule_arg(bad_arg)
+            bad_arg_ok = False
+        except ValueError:
+            bad_arg_ok = True
+        check(f"DSL 写错必须抛：{label}", bad_arg_ok)
+
+    try:
+        vibe_lens.guard_paths(rrepo, rules_path=rrepo / "rules.json")
+        guard_ok = False
+    except ValueError:
+        guard_ok = True
+    check("规则库落进目标仓：写盘前就被拦下（先校验再写）", guard_ok)
     shutil.rmtree(rroot, ignore_errors=True)
 
 print("=" * 40)
