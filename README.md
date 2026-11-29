@@ -13,6 +13,10 @@ python src/vibe_lens.py --repo <路径> --no-analyze   # 跳过 dart analyze（�
 # 板块职责标注（"这块代码是干嘛的"——地图答不了，靠人/agent 的判断）
 python src/vibe_lens.py --repo <路径> --set-label "ui/lib/src/pages=全部页面容器" --label-by "agent:xxx"
 #   --set-label 可重复；--label-by 留名（谁说的）；--labels 指定别的标注库路径
+
+# 功能反查（只读查询：这句话的功能在哪、改它会碰到谁；不写任何产物，1 秒内）
+python src/vibe_lens.py --repo <路径> --trace "线路"
+python src/vibe_lens.py --repo <路径> --trace "线路" --trace-json   # 同一份结果给机器
 ```
 
 对目标仓库**只读**；产物（沙盘 HTML + findings.json + graph.json）都写在 vibe-lens 自己家。
@@ -27,6 +31,8 @@ python src/vibe_lens.py --repo <路径> --set-label "ui/lib/src/pages=全部页�
 | `findings.json` | 全部数字与明细（孤儿/传递死码/克隆簇/analyzer 警告/板块汇总 modules（含 label/label_by/label_at）/结构异常 structure 环/只读审计 scan_stats/标注覆盖 labels（labeled·total·unlabeled·orphan_labels）），供机器与后续轮次比对 |
 | `graph.json` | 图的原始数据（节点/边；节点带板块归属 module 字段），给未来的时间线与运行时透视用 |
 
+反查（`--trace`）**不产出文件**：它不扫描、不算克隆、不跑 analyze，只读 import 图并把答案打到屏幕上（`--trace-json` 打到 stdout）。所以它随时能问，不污染 `out/`。
+
 ## 现在能抓什么、不能抓什么（诚实条款）
 
 ```
@@ -37,6 +43,13 @@ python src/vibe_lens.py --repo <路径> --set-label "ui/lib/src/pages=全部页�
 半能  板块职责（"各管什么"）是**人/agent 写的标注**，不是机器推断：每条留名（by）与时间（at），
     存在 vibe-lens 家 labels/<仓库名>.json；标注落在哪个板块、谁没标、哪些标注指向已消失的板块
     （陈旧标注）都由扫描点名——但"这条标注写得对不对"机器判不了，换人/换代码要重写
+能  功能反查：关键词 → 命中文件（最多列 5 个，其余报数）→ 反向 import 闭包（谁依赖它，含传递）
+    → 会被波及的测试（按 package: 解析）。只读、不写产物、1 秒内；命中行带「枢纽/生成物」标记
+不能  关键词不是功能名：`SourceSwitcher` 里没有"线路"两个字，反查「线路」就命不中它；
+    英文命名的代码里用中文词（「起播」）零命中。命中是**线索**，不是答案——哪个词算功能名归人/agent
+不能  方法级："谁调用了这个函数"要给每门语言写一套分析器 + 解析率门槛，当前有意不做
+半能  影响面是"可能波及"不是"一定坏"：枢纽（被 35 个文件引用的 contract/generated）会把面
+    放大到 40+ 文件；反过来，测试没 import 这条链，也不等于改它不会坏
 不能  改了名字/换顺序的"相似逻辑"（v1 换 token 级）
 不能  文件内死函数的完整覆盖（借 dart analyze 的 unused_*/dead_code，间接报告）
 只扫  Dart/Flutter 包；Java / TS / 运行时透视在路线图上
@@ -144,7 +157,9 @@ python src/vibe_lens.py --repo <路径> --set-label "ui/lib/src/pages=全部页�
 0  v0.1.1 快修包 报告加被扫 commit（快照时间戳已上脸）/ 版本号+CHANGELOG
 1  结构语义层   模块鸟瞰(分几块·各管什么) + 功能反查(功能在哪) ← 直答结构之问
                [已落地 2026-11-28: 板块收拢 + import 环检测(文件/板块级) + 语义标注 v0.1；
-                剩: 功能反查、声明式架构规则(枢纽/穿透需声明意图才不误报)]
+                已落地 2026-11-29: 功能反查 v0.1（--trace 关键词→命中→反向闭包→受影响测试，文件级）；
+                剩: 声明式架构规则(枢纽/穿透需声明意图才不误报) · 方法级调用链(暂缓：
+                每语言一套分析器 + 解析率门槛，等文件级答案先被人核对过)]
 2  token 级克隆 抓"改了名字的复制粘贴"，配白名单防噪音
 3  精确率验证   拿已知答案的仓测假阳性率；报告加"为什么判它死"解释链
 4  TS 产品级    在 soulbridge 上达到 koi 同档（验收线③的载体）
@@ -172,12 +187,13 @@ python src/vibe_lens.py --repo <路径> --set-label "ui/lib/src/pages=全部页�
 | 结构体检 v0.1 | **板块收拢**（≤2 文件的目录并入真实存在的父板块，koi 18→12 块、13 文件收拢可见；板块归属进 graph 节点，图和机器读同一份）+ **import 环检测**（文件级 SCC + 板块级互相引用 → 右栏"结构异常"名单 + 开工单携带；koi 实测文件级 1 / 板块级 4）。修一真 bug：父级目录无直接文件时不并（防小目录溶进远房祖先）。枢纽肥大/越权穿透需声明意图才不误报，归池内声明式规则 | ✅ 2026-11-28 |
 | 只读审计 | `scan()` 产物目录越界即 `ValueError`（边界 6 变机器判据，self_check 第 9 项**红先于绿**）；扫描前后对目标仓全部 .dart/pubspec 做字节+修改时间指纹对比，`findings.scan_stats` 记录读数，顶栏徽章与开工单每次可见（koi 实测 165 文件指纹一致 / 写 0 字节） | ✅ 2026-11-28 |
 | 语义标注 v0.1 | 板块"各管什么"：`--set-label 板块=职责`（`--label-by` 留名），标注库在 vibe-lens 家 `labels/<仓库名>.json`（键=仓内相对目录，换机不丢；**目标仓一个字节不写**，标注路径落进目标仓同样 `ValueError`）。`findings.labels` 给覆盖数/未标注清单/**陈旧标注**（指向已消失板块）；图上板块框带职责短名、体量条每块带职责、开工单带整段职责 + 未标注清单 + 写入命令；信息卡显示标注人与时间。self_check 第 10–14 项（贴错板块会红、陈旧标注要红、坏 JSON 必须抛），mutate_check 加 M4"标注错位"——个数对、位置错必须被抓住。首份真实标注：koi 12/12 板块 | ✅ 2026-11-28 |
+| 功能反查 v0.1 | `--trace "关键词"`：命中文件（路径/内容打分，路径优先；最多列 5、其余报数）+ 反向 import 闭包（含传递，按板块分组）+ 受影响测试（按 `package:` 解析）+ **枢纽/生成物标记**（被 ≥10 个文件引用就点名，免得答案被 contract/generated 带偏）；只读、不写产物、1 秒内，`--trace-json` 给机器。自检 +10 项（含"闭包必须传递""空关键词必须抛错"），变异 **M5 专盯闭包只算一层**。koi 实测：夸克 → quark_drive 命中 / 44 文件 / 49 测试；线路 → 48 / 53；play → 57 / 58；独立核对**直接依赖边 0 漏报**（57 + 67 条全在内） | ✅ 2026-11-29 |
 
 ## 自检
 
 ```powershell
-python test/self_check.py    # 对 testdata/fixture 逐项断言；克隆行号必须能回源验证
-python test/mutate_check.py  # 测试的牙齿：四处变异必须全红 + 无牙哨兵必须被识破
+python test/self_check.py    # 24 项断言 / 0.5 秒（2026-11-29 实测）；克隆行号必须能回源验证
+python test/mutate_check.py  # 测试的牙齿：五处变异必须全红 / 2.9 秒（M5 = 反查闭包只算一层，必须红）
 ```
 
 夹具里故意埋了 1 个孤儿、1 条传递死码链和 1 对克隆——**它们就是尺子上的刻度**：改了夹具必须同步改 self_check 的期望值（规则 45）。牙齿检查只动临时副本，真夹具一个字节不改；"自己写测试会不会故意让它通过"由它机器判定（详见 AGENTS.md §红先于绿）。工程纪律见 [AGENTS.md](AGENTS.md)。

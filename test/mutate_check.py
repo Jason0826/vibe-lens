@@ -7,7 +7,7 @@
 测试，全绿不是证据。本检查把"测试敢不敢红"变成机器判定，三步：
 
   ① 绿基线     完好夹具上 self_check 必须绿（挡住"永远红"的坏测试）。
-  ② 变异必须红  夹具副本三处故意弄坏，每次 self_check 必须以断言失败收场
+  ② 变异必须红  夹具副本五处故意弄坏，每次 self_check 必须以断言失败收场
                （退出码 1 且有 SELF-CHECK FAIL；崩溃红不算——红要有红的原因）。
                哪个变异活下来，哪条检测就没牙，阻断。
   ③ 看守人哨兵  造一个"无牙版"self_check（失败不再收集），它对同一个坏夹具
@@ -35,7 +35,7 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = ROOT / "testdata" / "fixture"
 
-# ---------- 三个变异：每个对准 self_check 的一条断言（夹具=尺子上的刻度） ----------
+# ---------- 五个变异：每个对准 self_check 的一条断言（夹具=尺子上的刻度） ----------
 
 def m1_hide_orphan(d: Path):
     """孤儿被藏 → 文件数与孤儿清单必须对不上（断言：共 7 文件 / 孤儿清单）。"""
@@ -77,11 +77,17 @@ def m4_labels_misplaced(d: Path):
     }}, ensure_ascii=False), encoding="utf-8")
     return "标注贴到已不存在的板块（lib/nowhere）", {"VL_LABELS": str(lbl)}
 
+def m5_break_trace_chain(d: Path):
+    """反查闭包链被掐断（api 不再 import store）→"闭包是传递的"必须红。
+    这条盯的是闭包算法本身，不是命中个数：只算一层会漏掉 main，而漏掉的正是最会崩的那层。"""
+    return "掐断 api→store 的 import（反查闭包只算一层就抓不住）", {"VL_TRACE_CHAIN_BROKEN": "1"}
+
 MUTATIONS = [
     ("M1 藏孤儿", m1_hide_orphan),
     ("M2 治死链", m2_heal_dead_chain),
     ("M3 拆克隆", m3_break_clone),
     ("M4 标注错位", m4_labels_misplaced),
+    ("M5 掐反查链", m5_break_trace_chain),
 ]
 
 # ---------- 跑法 ----------

@@ -78,6 +78,63 @@ finally:
     shutil.rmtree(tmp, ignore_errors=True)
 check("目标仓内禁止写产物（越界即拒绝）", guard_ok)
 
+# ---- 功能反查（--trace）：关键词 → 命中文件 → 反向 import 闭包 → 受影响的测试 ----
+# 断言重点不是"有个结果"，而是三件会骗人的事：① 闭包只算一层（漏掉传递依赖）
+# ② 命中照单全收（说"命中 7 个"却只列 5 个，取舍不可见）③ 空关键词/零命中混为一谈。
+check("反查入口存在（trace_query）", hasattr(vibe_lens, "trace_query"))
+
+if hasattr(vibe_lens, "trace_query"):
+    def _pkg(root, name, files):
+        (root / "pubspec.yaml").parent.mkdir(parents=True, exist_ok=True)
+        (root / "pubspec.yaml").write_text(f"name: {name}\n", encoding="utf-8")
+        for relp, text in files.items():
+            p = root / relp
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8")
+
+    tr = vibe_lens.trace_query(FIXTURE, "dup")
+    hit_files = [h["file"] for h in tr["hits"]]
+    check("反查命中：路径命中与内容命中都算（dup_a/dup_b，main 因调用点也在）",
+          {"lib/dup_a.dart", "lib/dup_b.dart", "lib/main.dart"} <= set(hit_files), str(hit_files))
+    check("路径命中排在纯内容命中之前（打分的意义）",
+          hit_files.index("lib/dup_a.dart") < hit_files.index("lib/main.dart"), str(hit_files))
+    check("反查闭包：import 它们的文件在内（main）",
+          tr["impact"]["files"] == ["lib/main.dart"], str(tr["impact"]))
+    check("命中带枢纽信号（dup_a 被 1 个文件直接引用）",
+          [h["fan_in"] for h in tr["hits"] if h["file"] == "lib/dup_a.dart"] == [1], str(tr["hits"]))
+
+    troot = Path(tempfile.mkdtemp())
+    # 变异钩子（mutate_check M5）：掐断 api→store，闭包若仍报"传递到了 main"就是没牙
+    api_body = ("String apiName() => 'api';\n" if os.environ.get("VL_TRACE_CHAIN_BROKEN")
+                else "import 'store.dart';\nString apiName() => 'api';\n")
+    _pkg(troot / "chain", "chain", {
+        "lib/main.dart": "import 'api.dart';\nvoid main() {}\n",
+        "lib/api.dart": api_body,
+        "lib/store.dart": "String storeName() => 'NEEDLE_STORE';\n",
+        "test/store_test.dart": "import 'package:chain/store.dart';\nvoid main() {}\n",
+    })
+    tr2 = vibe_lens.trace_query(troot, "NEEDLE_STORE")
+    check("反查闭包是传递的（store ← api ← main 全在内，不只一层）",
+          tr2["impact"]["files"] == ["chain/lib/api.dart", "chain/lib/main.dart"], str(tr2["impact"]))
+    check("反查点名受影响测试（chain/test/store_test.dart，按 package: 解析）",
+          tr2["impact"]["tests"] == ["chain/test/store_test.dart"], str(tr2["impact"]))
+
+    _pkg(troot / "cap", "cap", {f"lib/f{i}.dart": f"/// FILLER {i}\nString f{i}() => 'x';\n"
+                                for i in range(1, 8)})
+    tr3 = vibe_lens.trace_query(troot, "FILLER")
+    check("命中超上限时取舍可见（列 5 个 + 被舍 2 个）",
+          len(tr3["hits"]) == 5 and tr3["hits_dropped"] == 2,
+          str({k: tr3[k] for k in ("hits_matched", "hits_dropped")}))
+    check("零命中是'没找到'（不抛错，命中为空）",
+          vibe_lens.trace_query(FIXTURE, "zzz_never_appears")["hits"] == [])
+    try:
+        vibe_lens.trace_query(FIXTURE, "   ")
+        empty_ok = False
+    except ValueError:
+        empty_ok = True
+    check("空关键词要抛错（不许冒充'没命中'）", empty_ok)
+    shutil.rmtree(troot, ignore_errors=True)
+
 # ---- 语义标注（板块"各管什么"）：标注库在 vibe-lens 自己这边，目标仓只读 ----
 # 断言重点不是"有个数字"，而是标注落在正确板块上、陈旧标注被点名、写标注不碰目标仓。
 LBL_TEXT = "夹具主逻辑与入口"

@@ -7,6 +7,8 @@ vibe-lens — vibe coder 的代码体检仪：死代码候选 + 克隆簇 + 全�
 
 用法:
     python src/vibe_lens.py --repo <仓库路径> [--no-analyze] [--out <目录>]
+    python src/vibe_lens.py --repo <仓库路径> --trace <关键词>    # 功能反查（只读查询，不写产物）
+    python src/vibe_lens.py --repo <仓库路径> --trace <关键词> --trace-json   # 同一份结果给机器
 
 v0.1 支持 Dart/Flutter 包（pubspec.yaml + lib/）；Java/TS 在路上（ROADMAP）。
 """
@@ -189,6 +191,145 @@ def find_sccs(edges, rel):
     groups = defaultdict(list)
     for u, k in comp.items(): groups[k].append(u)
     return [sorted(rel(f) for f in gs) for gs in groups.values() if len(gs) > 1]
+
+# ---------- 功能反查：关键词 → 命中文件 → 反向 import 闭包 → 受影响的测试 ----------
+# 回答"这功能在哪、改它会碰到谁"。**只做到文件级**：方法级的跨语言调用链要给每门语言写一套
+# 分析器再设解析率门槛，那笔账在文件级答案被人核对过之前不划算（候选池 1 的取舍，规则 52）。
+# 它不猜语义：命中靠关键词，闭包靠 import——所以答案可核对（错的能当场看出来）。
+
+TRACE_LIMIT = 5      # 命中最多列 5 个，其余报数（取舍可见，规则 18）
+TRACE_HIT_CAP = 20   # 内容命中计分封顶：一个词出现 200 次不该压过路径命中
+
+def resolve_directive(f, spec, lib, pkg_name):
+    """把一条 import 的 spec 解析成仓内文件；解析不到（dart: / 别的包）返回 None。
+    测试文件也走这一条："这个测试碰不碰它"用的必须是同一套解析。"""
+    if spec.startswith("dart:"):
+        return None
+    if spec.startswith("package:"):
+        p, _, rest = spec[len("package:"):].partition("/")
+        return (lib / rest).resolve() if p == pkg_name else None
+    return (f.parent / spec).resolve()
+
+def trace_hits(files, kw, rel):
+    """命中 = 路径含关键词，或内容含关键词。计分：路径命中 3 分，内容每处 1 分（封顶）。"""
+    out = []
+    for f in files:
+        text = f.read_text(encoding="utf-8", errors="replace")
+        occ = text.lower().count(kw)
+        path_hit = kw in rel(f).lower()
+        if not (path_hit or occ):
+            continue
+        out.append({"file": rel(f), "path_hit": path_hit, "occurrences": occ,
+                    "lines": len(text.splitlines()),
+                    "score": (3 if path_hit else 0) + min(occ, TRACE_HIT_CAP)})
+    return out
+
+def trace_query(repo, keyword, limit: int = TRACE_LIMIT):
+    """反查：关键词 → 命中文件（≤limit）+ 反向闭包（谁 import 它们，含传递）+ 受影响测试。
+    零命中返回空结果，那是"没找到"；空关键词抛错——两种事不许混（规则 11）。"""
+    repo = Path(repo).resolve()
+    if not str(keyword or "").strip():
+        raise ValueError("反查关键词不能为空——空关键词等于查全部，不是一次查询")
+    kw = keyword.strip().lower()
+    rel = lambda p: rel_repo(p, repo)
+    hits, impacted, tests, by_module = [], set(), set(), defaultdict(set)
+    packages = []
+    for pkg, pkg_name in find_packages(repo):
+        lib = pkg / "lib"
+        if not lib.is_dir():
+            continue
+        lib_files = dart_files(lib)
+        if not lib_files:
+            continue
+        packages.append(pkg_name)
+        fileset = set(lib_files)
+        _, imported_by = analyze_imports(repo, pkg, lib, pkg_name, fileset)
+        owner, _ = assign_modules(lib_files, rel)
+        pkg_hits = trace_hits(lib_files, kw, rel)
+        by_rel = {rel(f): f for f in lib_files}
+        for h in pkg_hits:
+            h["module"] = owner.get(h["file"], "/")
+            # fan_in = 直接被几个文件 import。数字大的那是枢纽（contract/生成物/客户端），
+            # 它命中是因为"到处都提到它"，不代表功能长在那儿——不标出来，答案会被枢纽带偏。
+            h["fan_in"] = len(imported_by.get(by_rel[h["file"]], ()))
+            h["generated"] = GEN_SEGMENT in "/" + h["file"]
+        hits.extend(pkg_hits)
+
+        # 反向闭包：从命中文件出发沿"谁 import 我"往上走。传递依赖必须在内——
+        # 只算一层的话，跨了两跳的页面会消失，而那正是最会崩的那一层。
+        # 闭包不排除"自己也被命中"的文件：提到这个词 和 依赖这个文件 是两个问题，
+        # 一个文件可以同时是两者（夹具里 main 就是），排掉它会让答案凭空少一块。
+        seeds = {f for f in lib_files if rel(f) in {h["file"] for h in pkg_hits}}
+        closure, q = set(), deque(seeds)
+        while q:
+            for nxt in imported_by.get(q.popleft(), ()):
+                if nxt in closure:
+                    continue
+                closure.add(nxt)
+                q.append(nxt)
+        for f in closure:
+            impacted.add(rel(f))
+            by_module[owner.get(rel(f), "/")].add(rel(f))
+
+        # 受影响的测试：test/ 与 integration_test/ 里 import 了"命中或闭包"中任一文件的
+        for tf in dart_files(pkg / "test") + dart_files(pkg / "integration_test"):
+            text = tf.read_text(encoding="utf-8", errors="replace")
+            targets = {resolve_directive(tf, m.group(1), lib, pkg_name)
+                       for m in DIRECTIVE_RE.finditer(text)}
+            if targets & (seeds | closure):
+                tests.add(rel(tf))
+
+    hits.sort(key=lambda h: (-h["score"], h["file"]))
+    return {
+        "query": keyword.strip(), "packages": packages,
+        "hits": hits[:limit], "hits_all": hits, "hits_matched": len(hits),
+        "hits_dropped": max(0, len(hits) - limit), "hits_limit": limit,
+        "impact": {
+            "count": len(impacted), "files": sorted(impacted),
+            "by_module": [{"module": m, "files": sorted(fs)}
+                          for m, fs in sorted(by_module.items(), key=lambda kv: (-len(kv[1]), kv[0]))],
+            "tests": sorted(tests),
+        },
+    }
+
+def print_trace(tr):
+    """给人看的那一份。机器读 trace_query 返回的 dict（--trace 不写任何产物：只读查询）。"""
+    print(f'反查「{tr["query"]}」· 包 {", ".join(tr["packages"]) or "（无）"}')
+    if not tr["packages"]:
+        print("  这个仓里没有 Dart 包（v0.1 反查只认 pubspec.yaml + lib/）——不是没命中，是没得查")
+        return
+    if not tr["hits"]:
+        print("  没命中：关键词在 lib/ 的路径和内容里都没出现——是没找到，不是出错")
+        print("  关键词是字面匹配：英文命名的代码里用中文词（如「起播」）命中不了，")
+        print("  换代码里真实出现的词再试（如 play / start / launch）")
+        return
+    listed, dropped = len(tr["hits"]), tr["hits_dropped"]
+    tail = f"，只列前 {listed}，余 {dropped} 个被舍" if dropped else ""
+    print(f'  命中 {tr["hits_matched"]} 个文件{tail}（依据：路径命中 / 内容命中处数）')
+    for h in tr["hits"]:
+        why = " + ".join((["路径"] if h["path_hit"] else []) + ([f"内容 {h['occurrences']} 处"] if h["occurrences"] else []))
+        tags = []
+        if h["generated"]:
+            tags.append("生成物")
+        if h["fan_in"] >= 10:
+            tags.append(f"枢纽：被 {h['fan_in']} 个文件直接引用")
+        elif h["fan_in"]:
+            tags.append(f"被 {h['fan_in']} 个文件直接引用")
+        print(f'    - {h["file"]}  [{h["module"]}] {h["lines"]} 行  ← {why}'
+              + (f"  （{'·'.join(tags)}）" if tags else ""))
+    imp = tr["impact"]
+    print(f'  改了它们会碰到 {imp["count"]} 个文件'
+          f'（按命中的全部 {tr["hits_matched"]} 个文件算，反向 import 闭包含传递依赖）')
+    for m in imp["by_module"]:
+        names = ", ".join(Path(x).name for x in m["files"][:6]) + (" …" if len(m["files"]) > 6 else "")
+        print(f'    {m["module"]}: {len(m["files"])} 个  {names}')
+    if imp["tests"]:
+        shown = imp["tests"][:10]
+        print(f'  会被波及的测试 {len(imp["tests"])} 个' + ("（只列前 10）" if len(imp["tests"]) > 10 else ""))
+        for t in shown:
+            print(f'    - {t}')
+    else:
+        print("  会被波及的测试：0 个（只说明没有测试 import 这条链，不等于改它不会坏）")
 
 # ---------- 克隆检测 ----------
 
@@ -458,11 +599,26 @@ def main():
                     help="写入/更新一条板块职责标注（可重复；只写 vibe-lens 自己的标注库）")
     ap.add_argument("--label-by", default="cli",
                     help="标注留名：谁敲的这条命令（写进标注库的 by 字段，默认 cli）")
+    ap.add_argument("--trace", default=None, metavar="关键词",
+                    help="功能反查：关键词 → 命中文件 + 谁依赖它们 + 受影响的测试（只读，不写产物）")
+    ap.add_argument("--trace-json", action="store_true",
+                    help="反查结果按 JSON 打到标准输出（给机器读，含完整名单）")
     args = ap.parse_args()
 
     repo = Path(args.repo)
     if not repo.is_dir():
         sys.exit(f"仓库不存在: {repo}")
+    if args.trace_json and args.trace is None:
+        sys.exit("--trace-json 要跟 --trace <关键词> 一起用（它只是换个输出格式）")
+    if args.trace is not None and args.set_label:
+        sys.exit("--trace 是只读查询，--set-label 是写标注：一次只做一件（别让写操作藏在查询后面）")
+    if args.trace is not None:
+        # 反查是查询，不是扫描：只读 import 图，不写任何产物，也不跑克隆/analyze
+        if args.trace_json:
+            print(json.dumps(trace_query(repo, args.trace), ensure_ascii=False, indent=1))
+        else:
+            print_trace(trace_query(repo, args.trace))
+        return
     labels_path = Path(args.labels) if args.labels else default_labels_path(repo.resolve())
     if args.set_label:
         items = {}
