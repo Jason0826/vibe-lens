@@ -180,8 +180,11 @@ def parse_rule_arg(raw: str):
             raise ValueError(f"deny 要写成 「deny: A -> B[,C] = 理由」，收到：{raw!r}")
         if "|" in to:
             raise ValueError(f"deny 的 to 里别写 |（那是认领的分隔符）：{raw!r}")
-        return {"kind": "deny", "from": fr.strip(),
-                "to": [t.strip() for t in to.split(",") if t.strip()],
+        tos = [t.strip() for t in to.split(",") if t.strip()]
+        if not tos:
+            # 写成「-> ,」会产出 to: []，load_rules 拒收 → 规则库被写坏（评审判定的原话）
+            raise ValueError(f"deny 的 to 不能是空的（写成 A -> B[,C]）：{raw!r}")
+        return {"kind": "deny", "from": fr.strip(), "to": tos,
                 "except": excepts, "why": why}
     if kind == "ack-hub":
         if not payload or "|" in payload:
@@ -757,7 +760,8 @@ def scan_package(repo, pkg, pkg_name, analyze, fileset, owner, pkg_libs):
     return {
         "name": pkg_name, "root": rel(pkg),
         "totals": {"dart_files": len(lib_files),
-                   "reachable_from_main": len(prod & fileset),
+                   # 只数本包的文件：prod 会沿跨包边走，用全仓 fileset 求交会把别的包重复计进本包
+                   "reachable_from_main": len(prod & set(lib_files)),
                    "orphans": len(orphans), "transitive_dead": len(transitive_dead),
                    "test_only": len(test_only),
                    "standalone_scripts": len(standalone)},
@@ -787,8 +791,14 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     # 这样 package:别的包/… 也成边（跨包红线才判得出来），板块归属也只有一个来源。
     rel = lambda p: rel_repo(p, repo)
     pkg_defs = find_packages(repo)
-    pkg_libs = {name: (p / "lib") for p, name in pkg_defs if (p / "lib").is_dir()}
-    all_lib = [f for lib in pkg_libs.values() for f in dart_files(lib)]
+    # 包名 → lib 目录用于**解析**（同名包取第一个，行为可预期）；
+    # all_lib 则按包根逐个收——否则同名双包会漏掉一个包的文件，后面 owner[rel(f)] 直接 KeyError
+    pkg_libs, all_lib = {}, []
+    for p, name in pkg_defs:
+        lib = p / "lib"
+        if lib.is_dir():
+            pkg_libs.setdefault(name, lib)
+            all_lib.extend(dart_files(lib))
     global_owner, mods_merged = assign_modules(all_lib, rel)
     fileset = set(all_lib)
     packages = [r for r in (scan_package(repo, p, n, analyze, fileset, global_owner, pkg_libs)
@@ -945,7 +955,12 @@ def main():
             except ValueError as e:
                 sys.exit(str(e))
         print(f"规则已写入 {rules_path}（{len(data['deny'])} 条红线 / {len(data['acks'])} 条认领）")
-    f = scan(repo, out_dir, analyze=not args.no_analyze, labels_path=labels_path, rules_path=rules_path)
+    try:
+        f = scan(repo, out_dir, analyze=not args.no_analyze, labels_path=labels_path,
+                 rules_path=rules_path)
+    except ValueError as e:
+        # 坏规则文件 / 坏 JSON / 规则库属于别的仓：都给一句人话，不甩 traceback（评审判定）
+        sys.exit(str(e))
 
     t = f["totals"]
     print(f"dart 文件 {t['dart_files']} | main 可达 {t['reachable_from_main']} | 独立脚本 {t['standalone_scripts']}")

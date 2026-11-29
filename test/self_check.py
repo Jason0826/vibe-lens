@@ -340,6 +340,7 @@ if hasattr(vibe_lens, "evaluate_rules"):
     for bad_arg, label in (("ack-hub: = 空文件名的认领", "认领缺文件路径"),
                            ("ack-cycle: lib/a | lib/b | lib/c = 板块环写三项", "板块环只收两项"),
                            ("ack-cycle: lib/a = 只写一项", "认领少一半"),
+                           ("deny: lib/a -> , = 空的 to（会写出 load_rules 拒收的规则）", "to 是空的"),
                            ("deny: lib/a -> lib/b = 理由 |except: lib/a/three.dart",
                             "|except 写到 = 后面（会静默失效）")):
         try:
@@ -348,6 +349,23 @@ if hasattr(vibe_lens, "evaluate_rules"):
         except ValueError:
             bad_arg_ok = True
         check(f"DSL 写错必须抛：{label}", bad_arg_ok)
+
+    # 同名双包（两个 pubspec 都叫同一个名字）不许崩，也不许漏掉其中一个包的文件
+    dup_root = Path(tempfile.mkdtemp())
+    _pkg(dup_root / "app", "app", {"lib/main.dart": "import 'b/one.dart';\nvoid main() {}\n",
+                                   "lib/b/one.dart": "String one() => '1';\n",
+                                   "lib/b/two.dart": "String two() => '2';\n"})
+    _pkg(dup_root / "example", "app", {"lib/a.dart": "import 'b/c.dart';\nString a() => 'A';\n",
+                                       "lib/b/c.dart": "String c() => 'C';\n",
+                                       "lib/b/d.dart": "String d() => 'D';\n"})
+    try:
+        f_dup = vibe_lens.scan(dup_root, Path(tempfile.mkdtemp()) / "out", analyze=False,
+                               labels_path=Path(tempfile.mkdtemp()) / "labels.json",
+                               rules_path=Path(tempfile.mkdtemp()) / "rules.json")
+        dup_ok = f_dup["totals"]["dart_files"] == 6 and len(f_dup["modules"]) >= 2
+    except KeyError:
+        dup_ok = False
+    check("同名双包不崩、两边的文件都算进来（否则 owner 查不到会 KeyError）", dup_ok)
 
     try:
         vibe_lens.guard_paths(rrepo, rules_path=rrepo / "rules.json")
