@@ -10,8 +10,8 @@
 
 > 机器可读的四件事，值必须是真的（下方数字均为 2026-11-29 实测）。
 
-- quick-test: `python test/self_check.py` —— **0.5 秒，24 项断言**（2026-11-29 实测）：夹具死文件四态 + 跨文件克隆 + **克隆行号回源验证** + **传递死码链回归**（dead_a→dead_b）+ **出厂语法门**（产品沙盘 JS 必须 node --check 通过）+ **只读边界回归**（产物目录落进目标仓即拒绝）+ **语义标注 5 项**（标注落在正确板块上而非只数个数 / 覆盖数与未标注清单 / 陈旧标注被点名 / 写标注不碰目标仓 / 坏 JSON 必须抛而不是当成没标注）+ **功能反查 10 项**（命中含路径与内容 / 路径命中排在纯内容命中之前 / 闭包必须**传递**：store←api←main 两跳全在 / 命中带 fan_in 枢纽信号 / 受影响测试按 `package:` 解析 / 超上限时取舍可见（列 5 + 舍 2）/ 零命中是「没找到」不抛错 / 空关键词必须抛）。它的牙齿由 `test/mutate_check.py` 常驻看守（**五变异**全红 + 无牙哨兵，约 2.9 秒；M5 专盯「闭包只算一层」——掐断 api→store，闭包若还报传递到 main 就是没牙）；页面交互另有 `#selftest` 钩子供无头截图点按钮验证（渲染+交互双验是 faces 出厂工序）。
-- merge-gate: `python -m compileall src test` + `python test/self_check.py` + `python test/mutate_check.py`（**测试的牙齿**：五变异必须全红，存活=无牙=阻断）+ 真仓回归 `python src/vibe_lens.py --repo ..\koi`（**合计约 9 秒**，2026-11-29 12:29 实测 8.9s：compileall 0.1 + self_check 0.5 + 牙齿 2.9 + koi 回归 5.3；期望 **86 文件 / 0 孤儿 / 0 传递死码 / 0 仅测试引用 / 5 人工克隆簇 / 13 板块（职责标注 11/13，陈旧标注 1 条 `ui/lib/src/core/runtimes`，未标注 2 个 `ui/lib/src/playback/backend`、`ui/lib/src/runtimes/rule`）**——2026-11-29 12:29 实测。比上一版（73 文件 / 12 板块 / 12-12）涨了，原因查得清：koi 那边新开了 `runtimes/rule` 与 `playback/backend` 两个板块，搬走了 `core/runtimes`，所以标注跟着出现 1 条陈旧 + 2 个未标注；koi 在活跃开发，基线会漂：变了就更新这句并说明原因，规则 49。另：koi 回归耗时随 `dart analyze` 冷热缓存大幅波动（5.3s 热 / 64.9s 冷，同一命令不同时刻——规则 44 的活例子，别拿单次耗时当承诺）。
+- quick-test: `python test/self_check.py` —— **0.5 秒，28 项断言**（2026-11-29 实测）：夹具死文件四态 + 跨文件克隆 + **克隆行号回源验证** + **传递死码链回归**（dead_a→dead_b）+ **出厂语法门**（产品沙盘 JS 必须 node --check 通过）+ **只读边界回归**（产物目录落进目标仓即拒绝）+ **语义标注 5 项**（标注落在正确板块上而非只数个数 / 覆盖数与未标注清单 / 陈旧标注被点名 / 写标注不碰目标仓 / 坏 JSON 必须抛而不是当成没标注）+ **功能反查 14 项**（命中含路径与内容 / 按分数排：内容 5 处压过「路径命中 + 1 处」4 分 / 命中带 fan_in 枢纽信号 / 闭包必须**传递**：store←api←main 两跳全在 / **反向图必须覆盖 tool/ 脚本**（只算 lib 会漏近四成，做过变异反证）/ 受影响测试单列、不混进业务文件数字 / 生成物命中要标记 / 超上限时取舍可见（列 5 + 舍 3）/ 零命中是「没找到」不抛错 / 空关键词必须抛）。它的牙齿由 `test/mutate_check.py` 常驻看守（**五变异**全红 + 无牙哨兵，约 3.3 秒；M5 证明「答案跟着 import 图变」——掐断 api→store，若仍报传递到 main 就是没牙；「只算一层」由基线里那条传递断言钉住）；页面交互另有 `#selftest` 钩子供无头截图点按钮验证（渲染+交互双验是 faces 出厂工序）。
+- merge-gate: `python -m compileall src test` + `python test/self_check.py` + `python test/mutate_check.py`（**测试的牙齿**：五变异必须全红，存活=无牙=阻断）+ 真仓回归 `python src/vibe_lens.py --repo ..\koi`（**合计约 9 秒**，2026-11-29 13:00 实测 9.4s：compileall 0.1 + self_check 0.5 + 牙齿 3.3 + koi 回归 5.3；期望 **86 文件 / 0 孤儿 / 0 传递死码 / 0 仅测试引用 / 5 人工克隆簇 / 13 板块（职责标注 11/13，陈旧标注 1 条 `ui/lib/src/core/runtimes`，未标注 2 个 `ui/lib/src/playback/backend`、`ui/lib/src/runtimes/rule`）**——2026-11-29 12:29 实测。比上一版（73 文件 / 12 板块 / 12-12）涨了，原因查得清：koi 那边新开了 `runtimes/rule` 与 `playback/backend` 两个板块，搬走了 `core/runtimes`，所以标注跟着出现 1 条陈旧 + 2 个未标注；koi 在活跃开发，基线会漂：变了就更新这句并说明原因，规则 49。另：koi 回归耗时随 `dart analyze` 冷热缓存大幅波动（5.3s 热 / 64.9s 冷，同一命令不同时刻——规则 44 的活例子，别拿单次耗时当承诺）。
 - high-risk: `src/vibe_lens.py`（判据本身：图算法、克隆算法、行号语义——改它就是改尺子，必须先跑变异验证）· `testdata/fixture/`（夹具 = 尺子上的刻度，改夹具必须同步改 `test/self_check.py` 期望值）· `src/template.html`（**唯一产品脸**，B2 HUD 已升格；改它必须无头截图双验：正常渲染 + `#selftest` 交互各一张，亮部够亮、无红色错误横幅才算过）· `src/faces/`（候选实验室——候选脸在实验室随便改，**出厂换防**时同样过双验）。
 - 标注库: `labels/<仓库名>.json`（人/agent 写的板块职责，**故意可写**——这是产品的写入面；键是仓内相对目录，换机器不丢）。它不是产物也不进 `out/`：删了就丢知识，改它用 `--set-label` 而不是手改 json（手改可以，但要带 `text`/`by`/`at` 三字段，否则 `load_labels` 会抛）。
 - do-not-edit: `out/`（产物，随时可再生成，不进 git）· `__pycache__/`。
@@ -21,7 +21,7 @@
 > 2026-11-28 用户之问："我们自己写测试，会不会故意让测试通过？"——同一只手写实现和测试，全绿不是证据。两条硬规矩：
 
 1. **新测试先被看见红一次，才算落地**：对缺失的实现先写测试（贴出真实 FAIL），或对已有实现当场变异一次让它红。贴不出 FAIL 输出的测试不许合入。
-2. **判据核心的牙齿常驻看守**：`test/mutate_check.py` 进 merge-gate——夹具五变异必须全红（存活 = 无牙 = 阻断），且红得有名有姓（有 `SELF-CHECK FAIL` 行；崩溃红不算）。它同时用无牙哨兵自证"存活判定咬得住无牙测试"。第四个变异专盯"标注贴错板块"：个数对、位置错也要红。第五个变异专盯"反查闭包只算一层"：掐断 api→store，闭包若还报"传递到 main"，就是没牙。
+2. **判据核心的牙齿常驻看守**：`test/mutate_check.py` 进 merge-gate——夹具五变异必须全红（存活 = 无牙 = 阻断），且红得有名有姓（有 `SELF-CHECK FAIL` 行；崩溃红不算）。它同时用无牙哨兵自证"存活判定咬得住无牙测试"。第四个变异专盯"标注贴错板块"：个数对、位置错也要红。第五个变异专盯"反查答案是不是跟着 import 图走"：掐断 api→store，闭包若还报"传递到 main"，就是没牙；"闭包只算一层"由基线里那条传递断言钉住（M5 只否定"答案与图无关"这类假实现，不说自己管这件事）。
 
 <!-- BEGIN: principles (generated) sha256=200af8a499a3642f8ccb251870666dbb8eed3fb53a27cd0f055db30663c0dd86 -->
 ## 一、动手之前
@@ -126,6 +126,6 @@
 
 ```
 ① 编码损坏   —— 继承模板问题域，本仓库产物全部 UTF-8；self_check 顺带覆盖（读夹具按 UTF-8）
-② 定义单点   —— 夹具期望值只在 test/self_check.py 一处；克隆阈值 WIN、生成物 GEN_SEGMENT、板块收拢 ROLLUP_LIMIT、标注库目录 LABELS_DIR、反查上限 TRACE_LIMIT / 计分封顶 TRACE_HIT_CAP 只在 src/vibe_lens.py；标注文件格式（labels/text/by/at 四字段）只在 `load_labels`/`set_labels` 里校验，别处不重复实现
+② 定义单点   —— 夹具期望值只在 test/self_check.py 一处；克隆阈值 WIN、生成物 GEN_SEGMENT、板块收拢 ROLLUP_LIMIT、标注库目录 LABELS_DIR、反查上限 TRACE_LIMIT / 计分封顶 TRACE_HIT_CAP / 枢纽阈值 TRACE_HUB_FANIN / 列表截断 TRACE_SHOW_NAMES·TRACE_SHOW_TESTS 只在 src/vibe_lens.py；import spec 的解析只有 `resolve_spec` 一处（依赖图与反查共用，别再抄第二份）；标注文件格式（labels/text/by/at 四字段）只在 `load_labels`/`set_labels` 里校验，别处不重复实现
 ③ 文档落后   —— README 的"诚实条款/候选池/已承诺"与 findings.json 结构强相关，改扫描输出必须同步改 README
 ```

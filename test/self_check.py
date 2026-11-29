@@ -125,6 +125,33 @@ if hasattr(vibe_lens, "trace_query"):
     check("命中超上限时取舍可见（列 5 个 + 被舍 2 个）",
           len(tr3["hits"]) == 5 and tr3["hits_dropped"] == 2,
           str({k: tr3[k] for k in ("hits_matched", "hits_dropped")}))
+
+    # 打分：内容出现 5 处的 zzz 必须压过"路径命中 + 内容 1 处"（4 分）的 kern。
+    # 按文件名排会是 kern 在前——这条专抓"排序退化成按名字排"。
+    _pkg(troot / "score", "score", {
+        "lib/kern.dart": "String kfn() => 'kern';\n",
+        "lib/zzz.dart": "/// kern kern kern kern kern\nconst z = 1;\n",
+    })
+    tr4 = vibe_lens.trace_query(troot, "kern")
+    check("命中按分数排（内容 5 处压过路径命中 4 分）",
+          [h["file"] for h in tr4["hits"]] == ["score/lib/zzz.dart", "score/lib/kern.dart"],
+          str([(h["file"], h["score"]) for h in tr4["hits"]]))
+
+    # 反向图的范围：tool/ 脚本也是依赖者（只算 lib 会低估近四成，koi 实测），测试要单列。
+    _pkg(troot / "wide", "wide", {
+        "lib/core.dart": "String coreFn() => 'TOOLWORD';\n",
+        "lib/generated/g.dart": "/// TOOLWORD 由生成器写入\nconst g = 1;\n",
+        "tool/probe.dart": "import '../lib/core.dart';\nvoid main() {}\n",
+        "test/core_test.dart": "import 'package:wide/core.dart';\nvoid main() {}\n",
+    })
+    tr5 = vibe_lens.trace_query(troot, "TOOLWORD")
+    check("反向闭包覆盖 tool/ 脚本（只算 lib 会漏掉它们）",
+          tr5["impact"]["files"] == ["wide/tool/probe.dart"], str(tr5["impact"]))
+    check("受影响的测试单列，不混进业务文件数字",
+          tr5["impact"]["tests"] == ["wide/test/core_test.dart"], str(tr5["impact"]))
+    check("生成物命中被标记（lib/generated/g.dart）",
+          [h["generated"] for h in tr5["hits"] if h["file"] == "wide/lib/generated/g.dart"] == [True],
+          str(tr5["hits"]))
     check("零命中是'没找到'（不抛错，命中为空）",
           vibe_lens.trace_query(FIXTURE, "zzz_never_appears")["hits"] == [])
     try:

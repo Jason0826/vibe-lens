@@ -94,7 +94,11 @@ MUTATIONS = [
 
 def run_self_check(fixture_dir: Path, script: Path, env_extra=None, timeout: int = 120):
     """子进程跑真实脚本（规则 21：在真实运行的副本上验行为，不 import 假装跑过）。"""
-    env = dict(os.environ, PYTHONIOENCODING="utf-8", **(env_extra or {}))
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    for k in ("VL_LABELS", "VL_TRACE_CHAIN_BROKEN"):   # 本机环境污染会让基线假红
+        env.pop(k, None)
+    env.update(env_extra or {})
     p = subprocess.run([sys.executable, str(script), str(fixture_dir)],
                        capture_output=True, text=True, encoding="utf-8",
                        errors="replace", env=env, timeout=timeout, cwd=str(ROOT))

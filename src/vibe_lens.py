@@ -111,22 +111,23 @@ def fingerprint(repo: Path):
 
 # ---------- import 图 ----------
 
+def resolve_spec(f, spec, lib, pkg_name):
+    """把一条 import 的 spec 解析成仓内文件；解析不到（dart: / 别的包）返回 None。
+    依赖图和反查共用这一条——两份解析迟早分叉（规则 6）。"""
+    if spec.startswith("dart:"):
+        return None
+    if spec.startswith("package:"):
+        p, _, rest = spec[len("package:"):].partition("/")
+        return (lib / rest).resolve() if p == pkg_name else None
+    return (f.parent / spec).resolve()
+
 def analyze_imports(repo, pkg, lib, pkg_name, fileset):
     edges, imported_by = {}, defaultdict(set)
     for f in fileset:
         text = f.read_text(encoding="utf-8", errors="replace")
         targets = set()
         for m in DIRECTIVE_RE.finditer(text):
-            spec = m.group(1)
-            if spec.startswith("dart:"):
-                continue
-            if spec.startswith("package:"):
-                p, _, rest = spec[len("package:"):].partition("/")
-                if p != pkg_name:
-                    continue
-                t = (lib / rest).resolve()
-            else:
-                t = (f.parent / spec).resolve()
+            t = resolve_spec(f, m.group(1), lib, pkg_name)
             if t in fileset and t != f:
                 targets.add(t)
         edges[f] = targets
@@ -196,19 +197,17 @@ def find_sccs(edges, rel):
 # 回答"这功能在哪、改它会碰到谁"。**只做到文件级**：方法级的跨语言调用链要给每门语言写一套
 # 分析器再设解析率门槛，那笔账在文件级答案被人核对过之前不划算（候选池 1 的取舍，规则 52）。
 # 它不猜语义：命中靠关键词，闭包靠 import——所以答案可核对（错的能当场看出来）。
+#
+# 范围写死在这里，也打进输出：别让读者自己猜答案盖住了哪。
+#   命中  只扫 lib/（生产代码；tool/ 和测试里的同一个词不算"功能住在这"）
+#   依赖  反向闭包扫这个包里所有 dart 文件：lib/ + tool/ + bin/ + test/ + integration_test/
+#         ——脚本 import 了命中文件，它一样会被改坏；只算 lib 会低估近四成（koi 实测）
 
-TRACE_LIMIT = 5      # 命中最多列 5 个，其余报数（取舍可见，规则 18）
-TRACE_HIT_CAP = 20   # 内容命中计分封顶：一个词出现 200 次不该压过路径命中
-
-def resolve_directive(f, spec, lib, pkg_name):
-    """把一条 import 的 spec 解析成仓内文件；解析不到（dart: / 别的包）返回 None。
-    测试文件也走这一条："这个测试碰不碰它"用的必须是同一套解析。"""
-    if spec.startswith("dart:"):
-        return None
-    if spec.startswith("package:"):
-        p, _, rest = spec[len("package:"):].partition("/")
-        return (lib / rest).resolve() if p == pkg_name else None
-    return (f.parent / spec).resolve()
+TRACE_LIMIT = 5          # 命中最多列 5 个，其余报数（取舍可见，规则 18）
+TRACE_HIT_CAP = 20       # 内容命中计分封顶：一个词出现 200 次不该压过路径命中
+TRACE_HUB_FANIN = 10     # fan_in ≥ 它就叫"枢纽"（生成物/契约/客户端会把影响面放大）
+TRACE_SHOW_NAMES = 6     # 每个板块最多列几个文件名
+TRACE_SHOW_TESTS = 10    # 最多列几个测试文件名
 
 def trace_hits(files, kw, rel):
     """命中 = 路径含关键词，或内容含关键词。计分：路径命中 3 分，内容每处 1 分（封顶）。"""
@@ -225,7 +224,7 @@ def trace_hits(files, kw, rel):
     return out
 
 def trace_query(repo, keyword, limit: int = TRACE_LIMIT):
-    """反查：关键词 → 命中文件（≤limit）+ 反向闭包（谁 import 它们，含传递）+ 受影响测试。
+    """反查：关键词 → 命中文件（≤limit）+ 反向闭包（谁依赖它们，含传递）+ 受影响测试。
     零命中返回空结果，那是"没找到"；空关键词抛错——两种事不许混（规则 11）。"""
     repo = Path(repo).resolve()
     if not str(keyword or "").strip():
@@ -233,23 +232,27 @@ def trace_query(repo, keyword, limit: int = TRACE_LIMIT):
     kw = keyword.strip().lower()
     rel = lambda p: rel_repo(p, repo)
     hits, impacted, tests, by_module = [], set(), set(), defaultdict(set)
-    packages = []
+    packages, packages_without_lib = [], []
     for pkg, pkg_name in find_packages(repo):
         lib = pkg / "lib"
-        if not lib.is_dir():
-            continue
-        lib_files = dart_files(lib)
+        lib_files = [p.resolve() for p in dart_files(lib)] if lib.is_dir() else []
         if not lib_files:
+            packages_without_lib.append(pkg_name)   # 有 pubspec 但没 lib/（纯 bin/tool 包）
             continue
         packages.append(pkg_name)
-        fileset = set(lib_files)
+        # 反向图的节点 = 这个包里所有 dart 文件：lib（生产）+ tool/bin（脚本）+ 测试。
+        # 只算 lib 会把"改了就断"的脚本漏掉（koi 实测低估近四成）——脚本也是依赖者。
+        scripts = [p.resolve() for p in dart_files(pkg / "tool") + dart_files(pkg / "bin")]
+        test_files = [p.resolve() for p in dart_files(pkg / "test") + dart_files(pkg / "integration_test")]
+        graph_files = lib_files + scripts + test_files
+        fileset, test_set = set(graph_files), set(test_files)
         _, imported_by = analyze_imports(repo, pkg, lib, pkg_name, fileset)
         owner, _ = assign_modules(lib_files, rel)
         pkg_hits = trace_hits(lib_files, kw, rel)
         by_rel = {rel(f): f for f in lib_files}
         for h in pkg_hits:
             h["module"] = owner.get(h["file"], "/")
-            # fan_in = 直接被几个文件 import。数字大的那是枢纽（contract/生成物/客户端），
+            # fan_in = 直接被几个文件 import。数字大的那是枢纽（生成物/契约/客户端），
             # 它命中是因为"到处都提到它"，不代表功能长在那儿——不标出来，答案会被枢纽带偏。
             h["fan_in"] = len(imported_by.get(by_rel[h["file"]], ()))
             h["generated"] = GEN_SEGMENT in "/" + h["file"]
@@ -268,20 +271,19 @@ def trace_query(repo, keyword, limit: int = TRACE_LIMIT):
                 closure.add(nxt)
                 q.append(nxt)
         for f in closure:
-            impacted.add(rel(f))
-            by_module[owner.get(rel(f), "/")].add(rel(f))
-
-        # 受影响的测试：test/ 与 integration_test/ 里 import 了"命中或闭包"中任一文件的
-        for tf in dart_files(pkg / "test") + dart_files(pkg / "integration_test"):
-            text = tf.read_text(encoding="utf-8", errors="replace")
-            targets = {resolve_directive(tf, m.group(1), lib, pkg_name)
-                       for m in DIRECTIVE_RE.finditer(text)}
-            if targets & (seeds | closure):
-                tests.add(rel(tf))
+            r = rel(f)
+            if f in test_set:
+                tests.add(r)          # 测试单列，不和业务文件混成一个数字
+            else:
+                impacted.add(r)
+                by_module[owner.get(r) or (r.rsplit("/", 1)[0] if "/" in r else "/")].add(r)
 
     hits.sort(key=lambda h: (-h["score"], h["file"]))
     return {
         "query": keyword.strip(), "packages": packages,
+        "packages_without_lib": packages_without_lib,
+        "scope": {"hits": "lib/",
+                  "dependents": ["lib/", "tool/", "bin/", "test/", "integration_test/"]},
         "hits": hits[:limit], "hits_all": hits, "hits_matched": len(hits),
         "hits_dropped": max(0, len(hits) - limit), "hits_limit": limit,
         "impact": {
@@ -296,7 +298,11 @@ def print_trace(tr):
     """给人看的那一份。机器读 trace_query 返回的 dict（--trace 不写任何产物：只读查询）。"""
     print(f'反查「{tr["query"]}」· 包 {", ".join(tr["packages"]) or "（无）"}')
     if not tr["packages"]:
-        print("  这个仓里没有 Dart 包（v0.1 反查只认 pubspec.yaml + lib/）——不是没命中，是没得查")
+        if tr["packages_without_lib"]:
+            print(f'  有 Dart 包（{", ".join(tr["packages_without_lib"])}）但没有 lib/——v0.1 只把 lib/')
+            print("  当成「功能住的地方」，纯 bin/tool 包查不了（不是没命中，是查不了）")
+        else:
+            print("  这个仓里没有 Dart 包（v0.1 反查只认 pubspec.yaml + lib/）——不是没命中，是没得查")
         return
     if not tr["hits"]:
         print("  没命中：关键词在 lib/ 的路径和内容里都没出现——是没找到，不是出错")
@@ -311,7 +317,7 @@ def print_trace(tr):
         tags = []
         if h["generated"]:
             tags.append("生成物")
-        if h["fan_in"] >= 10:
+        if h["fan_in"] >= TRACE_HUB_FANIN:
             tags.append(f"枢纽：被 {h['fan_in']} 个文件直接引用")
         elif h["fan_in"]:
             tags.append(f"被 {h['fan_in']} 个文件直接引用")
@@ -319,13 +325,23 @@ def print_trace(tr):
               + (f"  （{'·'.join(tags)}）" if tags else ""))
     imp = tr["impact"]
     print(f'  改了它们会碰到 {imp["count"]} 个文件'
-          f'（按命中的全部 {tr["hits_matched"]} 个文件算，反向 import 闭包含传递依赖）')
+          f'（反向闭包含传递依赖，范围 lib/ + tool/ + bin/；按命中的全部 {tr["hits_matched"]} 个文件算）')
     for m in imp["by_module"]:
-        names = ", ".join(Path(x).name for x in m["files"][:6]) + (" …" if len(m["files"]) > 6 else "")
+        names = ", ".join(Path(x).name for x in m["files"][:TRACE_SHOW_NAMES])
+        names += " …" if len(m["files"]) > TRACE_SHOW_NAMES else ""
         print(f'    {m["module"]}: {len(m["files"])} 个  {names}')
+    also = [f for f in imp["files"] if f in {h["file"] for h in tr["hits_all"]}]
+    if also:
+        print(f'    其中 {len(also)} 个本身也在命中列表里（提到这个词 ≠ 不依赖它，两个都算）')
+    gen = [h for h in tr["hits_all"] if h["generated"]]
+    if gen:
+        names = ", ".join(Path(g["file"]).name for g in gen[:3]) + (" …" if len(gen) > 3 else "")
+        print(f'    注：命中里有 {len(gen)} 个生成物（{names}）——它们是枢纽，会把上面的数字放大；'
+              f'这里报的是"可能波及"，不是"一定坏"')
     if imp["tests"]:
-        shown = imp["tests"][:10]
-        print(f'  会被波及的测试 {len(imp["tests"])} 个' + ("（只列前 10）" if len(imp["tests"]) > 10 else ""))
+        shown = imp["tests"][:TRACE_SHOW_TESTS]
+        print(f'  会被波及的测试 {len(imp["tests"])} 个'
+              + (f"（只列前 {TRACE_SHOW_TESTS}）" if len(imp["tests"]) > TRACE_SHOW_TESTS else ""))
         for t in shown:
             print(f'    - {t}')
     else:
@@ -614,10 +630,14 @@ def main():
         sys.exit("--trace 是只读查询，--set-label 是写标注：一次只做一件（别让写操作藏在查询后面）")
     if args.trace is not None:
         # 反查是查询，不是扫描：只读 import 图，不写任何产物，也不跑克隆/analyze
+        try:
+            tr = trace_query(repo, args.trace)
+        except ValueError as e:      # 与本文件其它错误一致：走 sys.exit 说人话，不甩 traceback
+            sys.exit(str(e))
         if args.trace_json:
-            print(json.dumps(trace_query(repo, args.trace), ensure_ascii=False, indent=1))
+            print(json.dumps(tr, ensure_ascii=False, indent=1))
         else:
-            print_trace(trace_query(repo, args.trace))
+            print_trace(tr)
         return
     labels_path = Path(args.labels) if args.labels else default_labels_path(repo.resolve())
     if args.set_label:
