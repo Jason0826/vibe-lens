@@ -276,8 +276,13 @@ if hasattr(vibe_lens, "evaluate_rules"):
 
     only_ack = Path(tempfile.mkdtemp()) / "only_ack.json"
     vibe_lens.set_rule(only_ack, rrepo, "ack-hub: lib/b/uno.dart = 只认领、不立红线", by="test")
-    check("只认领没立红线 = verdict pass（声明过才叫通过）",
-          rscan(only_ack)["rules"]["verdict"] == "pass", str(rscan(only_ack)["rules"]))
+    check("只有认领、0 条红线 = undeclared（认领不等于方向声明，不能算通过）",
+          rscan(only_ack)["rules"]["verdict"] == "undeclared", str(rscan(only_ack)["rules"]))
+
+    pass_case = Path(tempfile.mkdtemp()) / "pass_case.json"
+    vibe_lens.set_rule(pass_case, rrepo, "deny: lib/b -> lib/c = 工具板块不许反向依赖 c（当前没踩）", by="test")
+    check("立了红线且没被踩 = verdict pass",
+          rscan(pass_case)["rules"]["verdict"] == "pass", str(rscan(pass_case)["rules"]))
 
     stale_only = Path(tempfile.mkdtemp()) / "stale_only.json"
     vibe_lens.set_rule(stale_only, rrepo, "deny: lib/ghost -> lib/b = 指向已消失板块的红线", by="test")

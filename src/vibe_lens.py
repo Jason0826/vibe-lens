@@ -279,9 +279,10 @@ def evaluate_rules(rules, modules, nodes, edges, cycles_file, cycles_module, pat
                    for a in acks if ((("hub", a["file"]) if a["kind"] == "hub"
                                       else (a["kind"], tuple(sorted(a["pair"])))) not in used)]
     open_signals = [s for s in signals if not s["acked"]]
-    # 判定三态：违规 / 有动作但没生效（规则或认领空转）/ 通过。
-    # 注意 stale 不是通过——红线指向已消失的板块时，那段保护根本不存在（规则 20：空样本不是判决）。
-    verdict = ("undeclared" if rules is None else
+    # 判定四态：违规 / 空转 / 通过 / 未声明。
+    # 注意两条不许糊：① 没声明规则（或一条红线都没立、只有认领）→ undeclared，不是通过；
+    # ② 红线指向已消失的板块 → stale，那段保护根本不存在（规则 20：空样本不是判决）。
+    verdict = ("undeclared" if (rules is None or not deny) else
                "violated" if violations else
                "stale" if (orphan_deny or orphan_acks) else "pass")
     return {
@@ -900,9 +901,11 @@ def main():
     rd = f["rules"]
     print(f"结构标识 待处理 {rd['signals_open']} 处 / 已认领 {rd['signals_acked']} 处"
           + (f"，空洞认领 {len(rd['orphan_acks'])} 条（信号已不存在）" if rd["orphan_acks"] else ""))
-    if not rd["exists"]:
+    if rd["verdict"] == "undeclared":
         # 空样本不是判决（规则 20）：没声明就是判不了，不许印成"通过"
-        print(f"架构规则 未声明 → 架构是否被违反：判不了（不是通过）——{rules_path}")
+        why = ("没声明规则" if not rd["exists"]
+               else f"规则库里 0 条红线（只有 {rd['acks_declared']} 条认领——认领不等于方向声明）")
+        print(f"架构规则 {why} → 架构方向判不了（不是通过）——{rules_path}")
         print('  写法：--set-rule "deny: 板块A -> 板块B = 为什么"；认领信号：--set-rule "ack-hub: 文件 = 为什么"')
     else:
         print(f"架构规则 {rd['deny_declared']} 条红线 → 违规 {rd['violations_count']} 处"

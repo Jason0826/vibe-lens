@@ -235,7 +235,7 @@ function kickoffBrief(){
   const openS = SG.filter(s => !s.acked), ackS = SG.filter(s => s.acked);
   const sigDesc = s => s.kind === "hub" ? `枢纽：${s.file}（被 ${s.fan_in} 个文件直接引用）`
     : s.kind === "cycle-module" ? `板块环：${s.pair.join(" <-> ")}` : `文件环：${s.pair.join(" <-> ")}`;
-  if (R2.exists) {
+  if ((R2.deny_declared || 0) > 0) {
     L.push(`架构规则（${R2.deny_declared} 条红线）：` + (R2.violations_count
       ? `${R2.violations_count} 处违规、涉及 ${R2.files_in_violation} 个文件——这是"声明过的方向"被踩了，动手前先看：`
       : "0 处违规（只对已声明的红线负责；没声明的方向仍然判不了）。"));
@@ -244,7 +244,7 @@ function kickoffBrief(){
       L.push(`  ⚠ ${R2.orphan_deny.length} 条红线指向已不存在的板块（${R2.orphan_deny.map(d => d.missing.join("/")).join("、")}）——空转的红线比没有红线更危险。`);
     }
   } else {
-    L.push("架构规则：未声明——架构是否被违反判不了（不是通过）。立红线：--set-rule \"deny: 板块A -> 板块B = 为什么\"。");
+    L.push("架构规则：一条红线都没立——架构方向判不了（不是通过）。立红线：--set-rule \"deny: 板块A -> 板块B = 为什么\"。");
   }
   if (openS.length) {
     L.push(`结构标识待处理 ${openS.length} 处（环会越缠越大；枢纽要么认领要么拆）：`);
@@ -372,7 +372,7 @@ const verTag = R.verdict === "violated"
   ? `<span style="color:#7ee787">✓ 已声明的 ${R.deny_declared} 条红线全过</span>`
   : R.verdict === "stale"
   ? `<span style="color:#d8a834">⚠ 规则空转：有红线/认领指向已不存在的板块或信号——那部分判不了（不是通过）</span>`
-  : `<span style="color:#d8a834">? 未声明规则——判不了架构（这不是通过）</span>`;
+  : `<span style="color:#d8a834">? 未声明红线——架构方向判不了（这不是通过）${R.acks_declared ? "；已认领 " + R.acks_declared + " 处信号，但认领不等于方向声明" : ""}</span>`;
 let rHtml = `<div class="hint">${verTag}</div>`;
 if ((R.violations || []).length) {
   // 按规则分组：同一条红线的理由只说一次（11 条违规重复 11 遍理由 = 噪音）
