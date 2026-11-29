@@ -40,6 +40,11 @@
   #info .row { font-size:12px; margin:3px 0; } #info .dim2 { color:var(--dim); font-size:11px; word-break:break-all; }
   #info .x { float:right; cursor:pointer; color:var(--dim); } #info .x:hover { color:#fff; }
   .hint { color:var(--dim); font-size:11px; margin-top:6px; }
+  #q { margin-left:10px; width:210px; padding:4px 9px; font-size:11.5px; color:#e8f1fb;
+       background:#0b1420; border:1px solid #22d3ee55; border-radius:6px; outline:none;
+       font-family:"Segoe UI","Microsoft YaHei",sans-serif; }
+  #q::placeholder { color:#46536b; }
+  #q:focus { border-color:#22d3ee; box-shadow:0 0 0 2px #22d3ee22; }
 </style>
 </head>
 <body>
@@ -50,6 +55,7 @@
   <span class="stat">克隆簇<b id="c3" class="warn">0</b></span>
   <span class="stat">死码<b id="c4" class="warn">0</b></span>
   <span class="stat" id="audit" style="color:var(--dim);font-size:11px"></span>
+  <input id="q" placeholder="反查：这个功能在哪（如 夸克 / play）" autocomplete="off">
   <button id="kickoffBtn" onclick="openKickoff()">📋 项目开工单</button>
   <span class="stamp" id="stamp"></span>
 </div>
@@ -83,7 +89,7 @@
   <span class="dot" style="background:transparent;border:2px solid #f59e0b;width:6px;height:6px"></span><b>橙圈 = 参与克隆</b>（可与死码叠加：红点+橙圈 = 既死又在被抄）· 框=板块 · 线=import
 </div>
 <script>
-const G = __DATA__, F = __FINDINGS__, STAMP = __STAMP__;
+const G = __DATA__, F = __FINDINGS__, STAMP = __STAMP__, SRC = __SRC__;
 window.addEventListener("error", e => { const d = document.createElement("div"); d.style.cssText = "position:fixed;top:0;left:0;right:0;background:#7f1d1d;color:#fff;padding:10px;z-index:9999;font:13px monospace"; d.textContent = "页面脚本运行时错误: " + e.message; document.body.appendChild(d); });
 document.getElementById("stamp").textContent = "快照 " + STAMP.built + " · " + F.repo.split(/[\\/]/).pop();
 function count(el, to){ let s=null; const t0=performance.now();
@@ -165,6 +171,10 @@ const cy = cytoscape({ container: document.getElementById("map"),
       "underlay-opacity":0, "z-index":99, "font-size":12, "color":"#fff3d6" } },
     { selector:"edge.focusE", style:{ "line-color":"#f59e0b", "target-arrow-color":"#f59e0b", width:2.5,
       "underlay-color":"#f59e0b", "underlay-opacity":0.25, "underlay-padding":5, "z-index":98 } },
+    // 反查的"被波及"：要能一眼和"命中"区分（命中是暖白实心，波及是青色描边、半亮）
+    { selector:"node.impN", style:{ "border-width":2, "border-color":"#22d3ee", "border-style":"dashed",
+      "border-opacity":0.9, opacity:0.85, "text-opacity":0.7 } },
+    { selector:"edge.impE", style:{ "line-color":"#22d3ee", "target-arrow-color":"#22d3ee", "line-opacity":0.5 } },
   ],
   layout:{ name:"preset", fit:true, padding:70, animate:false } });
 
@@ -285,7 +295,7 @@ function agentForNode(d, cloneInfo){
   if (cloneInfo) return AG(`${d.full} 处于克隆现场（${cloneInfo}）。请查看右栏对应威胁，把重复逻辑抽成公共件后让双方调用。`);
   return AG(`请用一句话说明 ${d.full} 的职责；如果它放错了板块，也请指出该挪去哪。板块级职责请用 --set-label 写进标注库（地图才会记得）。`);
 }
-function clearFocus(){ cy.elements().removeClass("dimmed focusN focusE"); infoBox.style.display = "none";
+function clearFocus(){ cy.elements().removeClass("dimmed focusN focusE impN impE"); infoBox.style.display = "none";
   cy.fit(cy.elements(), 50); }
 document.addEventListener("keydown", e => { if (e.key === "Escape") clearFocus(); });
 cy.on("tap", e => { if (e.target === cy) clearFocus(); });
@@ -481,6 +491,81 @@ if ((LBS.orphan_labels || []).length) {
   document.getElementById("labelask").innerHTML +=
     `<div class="hint" style="color:#ef4444">⚠ ${LBS.orphan_labels.length} 条陈旧标注指向已不存在的板块（${LBS.orphan_labels.slice(0,3).join("、")}）——板块搬过家或被合并，标注要跟着改。</div>`;
 }
+
+// ---- 反查：在图里直接问"这个功能在哪、改它会波到谁"（不用回命令行）----
+// 判定口径与命令行 --trace 同一套：命中=路径或内容；波及=反向 import 闭包（含传递）；测试=import 了这条链的。
+const QEL = document.getElementById("q");
+const SEARCH_TEXTS = (SRC && SRC.embedded) ? SRC.texts : null;
+
+function runReverse(rawKw) {
+  const kwRaw = String(rawKw || "").trim();
+  const kw = kwRaw.toLowerCase();
+  if (!kw) { clearFocus(); return; }
+  if (!SEARCH_TEXTS) {
+    showInfo(`<h3>这个仓没内嵌源码，本页不能做内容反查</h3>
+      <div class="dim2">${(SRC && SRC.reason) || "源码索引不可用"}</div>
+      <div class="row">路径反查仍可用（关键词必须出现在文件路径里）。</div>`);
+    return;
+  }
+  const hits = [];
+  for (const f in SEARCH_TEXTS) {
+    const t = SEARCH_TEXTS[f].toLowerCase();
+    let occ = 0, i = -1;
+    while ((i = t.indexOf(kw, i + 1)) !== -1) { occ++; if (occ > 40) break; }
+    const pathHit = f.toLowerCase().indexOf(kw) !== -1;
+    if (!pathHit && !occ) continue;
+    hits.push({ f: f, pathHit: pathHit, occ: occ, score: (pathHit ? 3 : 0) + Math.min(occ, 20) });
+  }
+  hits.sort((a, b) => b.score - a.score || (a.f < b.f ? -1 : 1));
+  if (!hits.length) {
+    showInfo(`<h3>没命中「${kwRaw}」</h3>
+      <div class="dim2">路径和内容里都没出现——是没找到，不是出错。关键词是字面匹配：英文命名的代码里用中文词命中不了。</div>`);
+    return;
+  }
+  const top = hits.slice(0, 5);
+  const byTarget = {};
+  G.edges.forEach(e => { (byTarget[e.target] = byTarget[e.target] || []).push(e.source); });
+  const seed = new Set(top.map(h => h.f)), seen = new Set(seed), queue = [...seed];
+  while (queue.length) {
+    const cur = queue.pop();
+    (byTarget[cur] || []).forEach(s => { if (!seen.has(s)) { seen.add(s); queue.push(s); } });
+  }
+  const impact = [...seen].filter(x => !seed.has(x));
+  const tests = ((SRC.test_imports || []).filter(t => t.imports.some(x => seen.has(x)))).map(t => t.file);
+  cy.elements().removeClass("focusN focusE impN impE").addClass("dimmed");
+  const hitNodes = cy.nodes().filter(n => seed.has(n.id()));
+  const impNodes = cy.nodes().filter(n => impact.indexOf(n.id()) !== -1);
+  hitNodes.removeClass("dimmed").addClass("focusN");
+  impNodes.removeClass("dimmed").addClass("impN");
+  // 波及面上的边也点亮（看得见"谁往谁流"），其余线保持暗
+  cy.edges().filter(e => (seed.has(e.target().id()) || impact.indexOf(e.target().id()) !== -1)
+                         && (seed.has(e.source().id()) || impact.indexOf(e.source().id()) !== -1))
+    .removeClass("dimmed").addClass("impE");
+  const fitSel = hitNodes.union(impNodes);
+  if (fitSel.length) cy.fit(fitSel, 120);
+  const hitLines = top.map(h => `· ${h.f} <span class="dim2">[${(h.pathHit ? "路径" : "")}${(h.occ ? (h.pathHit ? " + " : "") + "内容 " + h.occ + " 处" : "")}]</span>`).join("<br>");
+  const testLines = tests.length ? tests.slice(0, 8).join("<br>") + (tests.length > 8 ? `<br>（另 ${tests.length - 8} 个）` : "")
+    : "0 个（只说明没有测试 import 这条链，不等于改它不会坏）";
+  showInfo(`<h3>反查「${kwRaw}」</h3>
+    <div class="row">命中 ${hits.length} 个文件${hits.length > top.length ? `（列前 ${top.length}，余 ${hits.length - top.length} 个被舍）` : ""}
+      <span class="dim2">· 亮的是命中，半亮的是被波及</span></div>
+    <div class="dim2">${hitLines}</div>
+    <div class="row">改了它们会碰到 ${impact.length} 个文件（反向 import 闭包，含传递）</div>
+    <div class="row">会被波及的测试 ${tests.length} 个</div>
+    <div class="dim2">${testLines}</div>
+    ${AG(`项目里「${kwRaw}」落在 ${top.map(h => h.f).join("、")}；改这几个文件会波及 ${impact.length} 个文件、${tests.length} 个测试。请先确认这条链对不对，再动手；动手前告诉我你要改哪一处、会影响谁。`)}`);
+}
+let qTimer = null;
+QEL.addEventListener("input", () => { clearTimeout(qTimer); qTimer = setTimeout(() => runReverse(QEL.value), 250); });
+QEL.addEventListener("keydown", e => {
+  if (e.key === "Enter") { clearTimeout(qTimer); runReverse(QEL.value); }
+  if (e.key === "Escape") { QEL.value = ""; clearFocus(); }
+});
+// 无头验交互：URL 带 #trace=关键词 时自动跑一次（截图证明这条链真的通）
+if (location.hash.indexOf("#trace=") === 0) setTimeout(() => {
+  const kw = decodeURIComponent(location.hash.slice(7));
+  QEL.value = kw; runReverse(kw);
+}, 600);
 </script>
 </body>
 </html>

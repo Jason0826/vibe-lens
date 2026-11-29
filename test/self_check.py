@@ -375,6 +375,45 @@ if hasattr(vibe_lens, "evaluate_rules"):
     check("规则库落进目标仓：写盘前就被拦下（先校验再写）", guard_ok)
     shutil.rmtree(rroot, ignore_errors=True)
 
+# ---- 沙盘反查（可视化）：源码内嵌进页面 + 超限时降级 ----
+# 反查不能只活在命令行里：. 用户要的是"在图里当场看见"。所以源码要内嵌进 HTML，
+# 但总量有上限——超限就不内嵌并写清原因（取舍可见，规则 18）。
+check("沙盘反查入口存在（build_search_index）", hasattr(vibe_lens, "build_search_index"))
+
+if hasattr(vibe_lens, "build_search_index"):
+    over = vibe_lens.build_search_index({"lib/a.dart": "x" * 100},
+                                       [{"file": "test/t.dart", "imports": ["lib/a.dart"]}], limit=10)
+    check("源码超限时不内嵌且带降级原因（不静默少一块能力）",
+          over["embedded"] is False and over["reason"] and over["files"] == 1, str(over))
+    fit = vibe_lens.build_search_index({"lib/a.dart": "abc"}, [], limit=10 ** 6)
+    check("源码未超限时内嵌全部文本（反查能在页面里当场跑）",
+          fit["embedded"] is True and fit["texts"] == {"lib/a.dart": "abc"}, str(fit))
+
+    shot_out = Path(tempfile.mkdtemp()) / "shot"
+    vibe_lens.scan(FIXTURE, shot_out, analyze=False,
+                   labels_path=Path(tempfile.mkdtemp()) / "lbl.json",
+                   rules_path=Path(tempfile.mkdtemp()) / "rl.json")
+    page = (shot_out / "fixture-map.html").read_text(encoding="utf-8")
+    check("产物页里真的带着源码（反查能当场跑），占位符已被替换",
+          "deadChainStart" in page and "__SRC__" not in page, f"len={len(page)}")
+
+    # 源码里出现 </script> 必须转义，否则会把页面脚本提前截断
+    esc_root = Path(tempfile.mkdtemp()) / "escrepo"
+    _pkg2 = esc_root
+    (_pkg2 / "lib").mkdir(parents=True)
+    (_pkg2 / "pubspec.yaml").write_text("name: escrepo\n", encoding="utf-8")
+    (_pkg2 / "lib" / "main.dart").write_text(
+        "// probe: </script> 出现在注释里\nvoid main() {}\n", encoding="utf-8")
+    esc_out = Path(tempfile.mkdtemp()) / "esc"
+    vibe_lens.scan(_pkg2, esc_out, analyze=False,
+                   labels_path=Path(tempfile.mkdtemp()) / "l2.json",
+                   rules_path=Path(tempfile.mkdtemp()) / "r2.json")
+    esc_page = (esc_out / "escrepo-map.html").read_text(encoding="utf-8")
+    # 页面本来就该有 2 个原生 </script>（vendor 脚本 + 主脚本）；源码里那个必须变成 <\/script>
+    check("源码里的 </script> 被转义（页面脚本不会被提前截断）",
+          "<\\/script>" in esc_page and esc_page.count("</script>") == 2,
+          f"raw={esc_page.count('</script>')}")
+
 print("=" * 40)
 if failures:
     print(f"SELF-CHECK FAIL：{len(failures)} 项不过 -> {failures}")

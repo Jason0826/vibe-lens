@@ -103,6 +103,20 @@ def set_labels(path: Path, repo: Path, items, by: str):
 RULES_DIR = Path(__file__).resolve().parent.parent / "rules"
 HUB_FANIN = 10           # lib 内被 ≥ 这么多文件直接 import 算"枢纽"：要么认领，要么拆
 RULES_VERSION = 1
+# 沙盘里内嵌一份可搜的源码：输入关键词当场反查，不用回命令行（"看得见"是产品的一半）。
+# 总量超上限就不内嵌，界面降级成只搜路径——降级要如实写在页面上，不许静默少一块能力。
+SEARCH_EMBED_LIMIT = 8 * 1024 * 1024
+
+def build_search_index(lib_texts, test_imports, limit: int = SEARCH_EMBED_LIMIT):
+    """给界面用的搜索索引：{文件: 源码} + 测试对 lib 的 import 关系。
+    总量超上限时不内嵌，带 reason 返回（界面据此降级并说明，规则 18 取舍可见）。"""
+    total = sum(len(t.encode("utf-8")) for t in lib_texts.values())
+    base = {"bytes": total, "limit": limit, "files": len(lib_texts), "tests": len(test_imports)}
+    if total > limit:
+        return dict(base, embedded=False,
+                    reason=f"源码共 {total / 1048576:.1f} MB，超过内嵌上限 {limit / 1048576:.0f} MB"
+                           "——本页只搜路径；内容反查请用命令行 --trace")
+    return dict(base, embedded=True, texts=dict(sorted(lib_texts.items())), test_imports=test_imports)
 
 def default_rules_path(repo: Path) -> Path:
     return RULES_DIR / f"{Path(repo).name}.json"
@@ -750,11 +764,24 @@ def scan_package(repo, pkg, pkg_name, analyze, fileset, owner, pkg_libs):
     if analyze:
         warnings, err = dart_analyze(pkg)
 
-    nodes = [{"id": rel(f), "lines": len(f.read_text(encoding="utf-8", errors="replace").splitlines()),
-              "module": owner[rel(f)],
-              "status": ("entry" if f == main_file else "orphan" if f in orphans
-                         else "dead" if f in transitive_dead else "testonly" if f in test_only else "ok")}
-             for f in lib_files]
+    # 源码只读一次：行数、沙盘内嵌搜索都用它（别为了两个用途读两遍）
+    lib_texts = {rel(f): f.read_text(encoding="utf-8", errors="replace") for f in lib_files}
+    # 测试 → lib 的 import 关系：界面反查要回答"改这个会波及哪些测试"，图上没有测试节点，
+    # 所以这份关系单独带走（只存边，不存测试源码）
+    test_imports = []
+    for tf in test_roots:
+        text = tf.read_text(encoding="utf-8", errors="replace")
+        tg = {t for t in (resolve_spec(tf, m.group(1), lib, pkg_name, pkg_libs)
+                          for m in DIRECTIVE_RE.finditer(text)) if t in fileset}
+        if tg:
+            test_imports.append({"file": rel(tf), "imports": sorted(rel(t) for t in tg)})
+
+    nodes = []
+    for f in lib_files:
+        r = rel(f)
+        nodes.append({"id": r, "lines": len(lib_texts[r].splitlines()), "module": owner[r],
+                      "status": ("entry" if f == main_file else "orphan" if f in orphans
+                                 else "dead" if f in transitive_dead else "testonly" if f in test_only else "ok")})
     edges_out = [{"source": rel(a), "target": rel(b)} for a, ts in edges.items() for b in ts]
 
     return {
@@ -773,6 +800,7 @@ def scan_package(repo, pkg, pkg_name, analyze, fileset, owner, pkg_libs):
         "clones_human": human, "clones_generated_count": len(generated),
         "analyzer_unused": warnings, "analyzer_error": err,
         "graph": {"nodes": nodes, "edges": edges_out},
+        "lib_texts": lib_texts, "test_imports": test_imports,
     }
 
 # ---------- 主入口 ----------
@@ -863,6 +891,12 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
         rules_path, repo.name)
     findings["rules"] = rules_out
     findings["signals"] = signals
+    # 沙盘反查要用的源码索引：给界面用，不进 findings.json 的明细（那里只记规模与是否内嵌）
+    search = build_search_index({k: v for p in packages for k, v in p["lib_texts"].items()},
+                                [t for p in packages for t in p["test_imports"]])
+    findings["search"] = {k: search[k] for k in ("embedded", "bytes", "limit", "files", "tests")}
+    if not search["embedded"]:
+        findings["search"]["reason"] = search["reason"]
     fp_after = fingerprint(repo)
     changed = sorted(k for k in set(fp_before) | set(fp_after)
                      if fp_before.get(k) != fp_after.get(k))
@@ -886,6 +920,8 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
                         "repo": str(repo)}, ensure_ascii=False)
     html = (tpl.replace("__DATA__", json.dumps(graph, ensure_ascii=False))
                .replace("__FINDINGS__", json.dumps(findings, ensure_ascii=False))
+               # 源码是任意文本，必须转义 </ 免得提前闭合 <script>
+               .replace("__SRC__", json.dumps(search, ensure_ascii=False).replace("</", "<\\/"))
                .replace("__TITLE__", f"{repo.name} 代码沙盘")
                .replace("__STAMP__", stamp))
     (out_dir / f"{repo.name}-map.html").write_text(html, encoding="utf-8")
