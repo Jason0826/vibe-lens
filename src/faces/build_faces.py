@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# @tool name: vl-build-faces
+# @tool desc: 用同一份体检数据渲染三张候选脸，产物过语法门后落到 out/
+# @tool when: 想对比三种版式，或候选脸要出厂换防时
+# @tool cmd: python src/faces/build_faces.py [--data ...] [--out ...]
+# @tool kind: build
 """三胞胎实验：同一份体检数据 × 三张脸。产物在 out/koi-faces/。"""
 import sys, json, datetime, argparse, importlib.util
 from pathlib import Path
