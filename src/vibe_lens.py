@@ -22,7 +22,9 @@ if hasattr(sys.stdout, "reconfigure"):
 DIRECTIVE_RE = re.compile(r"^\s*(?:import|export|part)\s+['\"]([^'\"]+)['\"]", re.M)
 NAME_RE = re.compile(r"^name:\s*([^\s#]+)", re.M)
 SKIP_DIRS = {"build", ".dart_tool", "vendor", "node_modules", ".git", "windows", "linux", "macos", "web"}
-GEN_SEGMENT = "/generated/"          # 路径里带 generated 段的克隆簇单列，不算人工代码
+GEN_SEGMENT = "/generated/"          # 生成物判据①：路径里带 generated 段（不用读文件就知道）
+GEN_MARKER = "GENERATED"             # 生成物判据②：头部标记（生成器盖章的惯例，大小写不猜）
+GEN_MARKER_LINES = 3                 # 只认头 3 行；判据取严的那一侧（理由见 is_generated）
 WIN = 8                              # 至少 8 行有效代码才算克隆
 ROLLUP_LIMIT = 2                     # 板块收拢：≤2 个 dart 文件的目录并入父级（定义单点，规则 6）
 
@@ -46,6 +48,24 @@ def find_packages(repo: Path):
 
 def rel_repo(p: Path, repo: Path):
     return p.relative_to(repo).as_posix()
+
+def is_generated(rel_path: str, text: str) -> bool:
+    """生成物的**唯一判据**（两半，满足任一即算）：
+
+    ① 路径里带 `/generated/` 段——最便宜也最常见（生成器一般就往那儿写）；
+    ② 否则看头部 3 行有没有 `GENERATED` 标记（生成器盖章的惯例）。
+
+    「打标」不等于「过滤」：文件照样进扫描、照样报行数，只是**不进人工枢纽候选**
+    （扇入天然很大的契约/常量表会把每轮都变成假警报），改成单列一栏。
+    koi 的 agent 反馈原话：「生成物我认，但它别跟人工枢纽混在一张榜上」。
+
+    判据刻意取严（只认前 3 行、只认大写）：把人工代码误判成生成物 = 把它从检查里
+    **藏起来**（更坏）；把生成物漏判成人工 = 多一条看得见的噪声（可接受）。
+    两个方向的代价不对等，所以不确定时不打标。
+    """
+    if GEN_SEGMENT in "/" + rel_path:
+        return True
+    return any(GEN_MARKER in ln for ln in text.splitlines()[:GEN_MARKER_LINES])
 
 # ---------- 语义标注：板块"各管什么"（人/agent 的判断，不是机器推断） ----------
 # 存在 vibe-lens 自己这边（labels/<仓库名>.json），目标仓一个字节都不写。
@@ -277,9 +297,13 @@ def _guard_alive(repo, guard):
         return False
 
 
-def evaluate_rules(rules, modules, nodes, edges, cycles_file, cycles_module, path, repo_name, repo=None):
+def evaluate_rules(rules, modules, nodes, edges, cycles_file, cycles_module, path, repo_name, generated,
+                   repo=None):
     """把规则库套到扫描结果上。返回 findings['rules'] + findings['signals']。
     signals = 环与枢纽的信号流；被认领的仍在名单里（带理由），只是不算"待处理"。
+    generated = {仓内相对路径: 是否生成物}（判据在 is_generated，这里只消费）。
+    生成物枢纽不进 signals（它们不算"待处理"），单列在 hubs_generated——但**认领照样生效**：
+    把一条正确的认领变成"空洞认领"等于逼用户删掉自己的判断（koi 的 A1 就是这种）。
     空样本不是判决：没声明规则就是 verdict=undeclared，不是 pass。"""
     known = {m["module"] for m in modules}
     mod_of = {n["id"]: n["module"] for n in nodes}
@@ -308,8 +332,12 @@ def evaluate_rules(rules, modules, nodes, edges, cycles_file, cycles_module, pat
     fan_in = defaultdict(int)
     for e in edges:
         fan_in[e["target"]] += 1
-    hubs = [{"file": f, "fan_in": n} for f, n in sorted(fan_in.items(), key=lambda kv: (-kv[1], kv[0]))
-            if n >= HUB_FANIN and f in mod_of]
+    hubs_all = [{"file": f, "fan_in": n} for f, n in sorted(fan_in.items(), key=lambda kv: (-kv[1], kv[0]))
+                if n >= HUB_FANIN and f in mod_of]
+    # 生成物的扇入天然很大（契约/常量表/客户端），混进来等于每轮都报一次假警报。
+    # 默认排除出"人工枢纽候选"，但**不删除**：单列一栏，扇入照报，认领照样生效。
+    hubs = [h for h in hubs_all if not generated.get(h["file"])]
+    hubs_generated = [h for h in hubs_all if generated.get(h["file"])]
     ack_map = {}
     for a in acks:
         key = ("hub", a["file"]) if a["kind"] == "hub" else (a["kind"], tuple(sorted(a["pair"])))
@@ -343,6 +371,12 @@ def evaluate_rules(rules, modules, nodes, edges, cycles_file, cycles_module, pat
         a, live = ack_state("hub", ("hub", h["file"]))
         signals.append({"kind": "hub", "file": h["file"], "fan_in": h["fan_in"],
                         "acked": live, "why": (a or {}).get("why"), "by": (a or {}).get("by")})
+    # 生成物枢纽：照样过 ack_state（否则一条正确的认领会退化成"空洞认领"），只是不进 signals
+    gen_hubs_out = []
+    for h in hubs_generated:
+        a, live = ack_state("hub", ("hub", h["file"]))
+        gen_hubs_out.append({"file": h["file"], "fan_in": h["fan_in"],
+                             "acked": live, "why": (a or {}).get("why"), "by": (a or {}).get("by")})
     orphan_acks = [{"id": a.get("id"), "kind": a["kind"], "key": a.get("file") or a.get("pair"),
                     "why": a.get("why")}
                    for a in acks if ((("hub", a["file"]) if a["kind"] == "hub"
@@ -365,6 +399,8 @@ def evaluate_rules(rules, modules, nodes, edges, cycles_file, cycles_module, pat
         "orphan_deny": orphan_deny,
         "acks_declared": len(acks), "acks_applied": len(used), "orphan_acks": orphan_acks,
         "hub_threshold": HUB_FANIN,
+        # 生成物枢纽单列：不进"待处理"，但要看得见（不然它们就从报告里消失了，规则 18）
+        "hubs_generated": gen_hubs_out,
         "signals_open": len(open_signals), "signals_acked": len(signals) - len(open_signals),
         "guards_broken": broken_guards,
         "verdict": verdict,
@@ -555,6 +591,7 @@ def trace_hits(files, kw, rel):
             continue
         out.append({"file": rel(f), "path_hit": path_hit, "occurrences": occ,
                     "lines": len(text.splitlines()),
+                    "generated": is_generated(rel(f), text),
                     "score": (3 if path_hit else 0) + min(occ, TRACE_HIT_CAP)})
     return out
 
@@ -595,7 +632,6 @@ def trace_query(repo, keyword, limit: int = TRACE_LIMIT):
             importers = imported_by.get(by_rel[h["file"]], ())
             h["fan_in"] = len(importers)
             h["fan_in_side"] = sum(1 for f in importers if f not in lib_set)
-            h["generated"] = GEN_SEGMENT in "/" + h["file"]
         hits.extend(pkg_hits)
 
         # 反向闭包：从命中文件出发沿"谁 import 我"往上走。传递依赖必须在内——
@@ -707,14 +743,17 @@ def norm_lines(text):
 def find_clones(files, rel):
     table = defaultdict(list)   # hash -> [(file, norm_idx, first_orig, last_orig, window_texts)]
     raws = {}                   # 原文行缓存：anchor 要用原文（归一化过的文本不能给人 grep）
+    texts = {}                  # 同一份原文给"生成物"判据用（别为了打标再读一遍）
     for f in files:
         text = f.read_text(encoding="utf-8", errors="replace")
         raws[f] = text.splitlines()
+        texts[f] = text
         lines = norm_lines(text)
         for i in range(0, max(0, len(lines) - WIN + 1)):
             window = lines[i:i+WIN]
             h = hashlib.md5("\n".join(t for _, t in window).encode()).hexdigest()[:12]
             table[h].append((f, i, window[0][0], window[-1][0], [t for _, t in window]))
+    by_rel = {rel(f): f for f in files}      # 相对路径 → 绝对路径：判据要吃原文
     blocks = []
     for h, occ in table.items():
         if len(occ) < 2:
@@ -772,7 +811,7 @@ def find_clones(files, rel):
             "id": cid,
             "span": L,
             "cross_file": len(files_in) > 1,
-            "all_generated": all(GEN_SEGMENT in "/" + f for f in files_in),
+            "all_generated": all(is_generated(f, texts[by_rel[f]]) for f in files_in),
             "members": members,
         })
     result.sort(key=lambda c: -c["span"])
@@ -952,6 +991,10 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
             all_lib.extend(dart_files(lib))
     global_owner, mods_merged = assign_modules(all_lib, rel)
     fileset = set(all_lib)
+    # 生成物表：全仓算一次，给规则判定（枢纽候选排除）与 findings 清单共用。
+    # 判据只有 is_generated 一处；这里只负责"每个文件读一次原文"。
+    generated = {rel(f): is_generated(rel(f), f.read_text(encoding="utf-8", errors="replace"))
+                 for f in all_lib}
     packages = [r for r in (scan_package(repo, p, n, analyze, fileset, global_owner, pkg_libs)
                             for p, n in pkg_defs) if r]
     merged_clones = sorted([c for p in packages for c in p["clones_human"]], key=lambda c: -c["span"])
@@ -970,6 +1013,9 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
         "test_only": [t for p in packages for t in p["test_only"]],
         "clones_human": merged_clones,
         "clones_generated_count": sum(p["clones_generated_count"] for p in packages),
+        # 生成物清单（koi 的 agent 要的）：打标不是过滤，文件都还在，这份清单只是让
+        # "为什么这条没进枢纽候选"有据可查——不然读者会以为漏了。
+        "generated_files": sorted(k for k, v in generated.items() if v),
         "analyzer_unused": [w for p in packages for w in (p["analyzer_unused"] or [])],
         "analyzer_error": next((p["analyzer_error"] for p in packages if p["analyzer_error"]), None),
         "analyzer_ran": analyze,   # 边界规则20：没跑 analyze 时报告必须说"没跑"，不许冒充"无警告"
@@ -1016,7 +1062,7 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     rules_out, signals = evaluate_rules(
         rule_data, findings["modules"], all_nodes, all_edges,
         findings["structure"]["cycles_file"], findings["structure"]["cycles_module"],
-        rules_path, repo.name, repo=repo)
+        rules_path, repo.name, generated, repo=repo)
     findings["rules"] = rules_out
     findings["signals"] = signals
 
@@ -1205,7 +1251,8 @@ def main():
     t = f["totals"]
     print(f"dart 文件 {t['dart_files']} | main 可达 {t['reachable_from_main']} | 独立脚本 {t['standalone_scripts']}")
     print(f"孤儿(零引用) {t['orphans']} | 传递死码 {t['transitive_dead']} | 仅测试引用 {t['test_only']}")
-    print(f"人工克隆簇 {len(f['clones_human'])} | 生成物克隆簇 {f['clones_generated_count']}(不计)")
+    print(f"人工克隆簇 {len(f['clones_human'])} | 生成物克隆簇 {f['clones_generated_count']}(不计)"
+          f" | 生成物文件 {len(f['generated_files'])} 个（单列，仍计入上面的总数）")
     lb = f["labels"]
     print(f"板块职责标注 {lb['labeled']}/{lb['total']}"
           + (f"，陈旧标注 {len(lb['orphan_labels'])} 条（板块已不存在）" if lb["orphan_labels"] else "")
@@ -1218,6 +1265,12 @@ def main():
     rd = f["rules"]
     print(f"结构标识 待处理 {rd['signals_open']} 处 / 已认领 {rd['signals_acked']} 处"
           + (f"，空洞认领 {len(rd['orphan_acks'])} 条（信号已不存在）" if rd["orphan_acks"] else ""))
+    if rd["hubs_generated"]:
+        # 不进"待处理"但必须看得见：否则读者会以为这几条被漏掉了（规则 18）
+        names = ", ".join(Path(h["file"]).name + (f"({h['fan_in']})" if h["fan_in"] else "")
+                          for h in rd["hubs_generated"][:4])
+        more = f" 等 {len(rd['hubs_generated'])} 个" if len(rd["hubs_generated"]) > 4 else ""
+        print(f"  生成物枢纽 {len(rd['hubs_generated'])} 个（不算人工枢纽，扇入是它的性质）：{names}{more}")
     if rd["verdict"] == "undeclared":
         # 空样本不是判决（规则 20）：没声明就是判不了，不许印成"通过"
         why = ("没声明规则" if not rd["exists"]

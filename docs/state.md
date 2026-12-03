@@ -1,35 +1,34 @@
 # state.md — vibe-lens 接手须知
 
-> 最后核对：2026-12-03 20:46（HEAD `d8b8039`）
-> 新会话第一句：**读 docs/state.md 的接手须知，接着做「生成物打标」**
+> 最后核对：2026-12-03 21:05（HEAD 见 `git log -1`；本轮 = 生成物打标）
+> 新会话第一句：**读 docs/state.md 的接手须知，接着做「`--diff` 前后对比」**
 
 ## 现在到哪了
 
 产品侧（池 1 已收口）：结构鸟瞰 + 功能反查 + 语义标注 + 声明式规则 + 板块/文件双视图 +
-沙盘内反查（源码内嵌）+ 开工简报 + 按 id 可对齐的产物（schema_version / snapshot / 克隆 anchor / 环断点候选）。
+沙盘内反查（源码内嵌）+ 开工简报 + 按 id 可对齐的产物（schema_version / snapshot / 克隆 anchor / 环断点候选）+ 生成物打标。
 
-最近三轮都是**照 koi 开发 agent 的反馈改的**（他是真实用户，拿报告真去改代码）：
+最近四轮都是**照 koi 开发 agent 的反馈改的**（他是真实用户，拿报告真去改代码）：
 
 | 提交 | 改了什么 |
 |---|---|
 | `ceea559` | 克隆带 anchor + 稳定 id；环给最小断点（并真的删一遍验收）；findings 加 schema_version + snapshot |
 | `77933a3` | 回执落在 `docs/handoff-to-koi.md`（不要放 `out/`，会被重扫覆盖） |
 | `d8b8039` | 重叠成员归并（滑动窗口平移不再重复报）；span 裁齐到成员行数；认领支持 `guard`；已认领的环不再推断点；环信号加 `relation` |
+| 本轮 | **生成物打标**：`is_generated` 一处判据（路径 `/generated/` 或头部 3 行 `GENERATED`），枢纽候选默认排除 + `rules.hubs_generated` 单列（认领照样生效，A1 不退化），克隆 `all_generated` 同源，`findings.generated_files` 清单；自检 67→74 项，变异 6→7（M7 摘标记） |
 
 ## 下一件（按 koi 的 agent 排的价值序）
 
-1. **生成物打标** —— 判据他已给：路径含 `/generated/` 优先，否则头部 3 行有 `GENERATED` → `generated=true`；
-   生效点：hub 候选默认排除（单列一栏）+ 克隆 `all_generated` 用同一判据 + findings 给 `generated_files` 清单
-2. **`--diff previous.json`** —— 按 id 给「已解决 / 新增 / 恶化」；卡着“克隆零增长能不能当指标”
-3. **共变率** —— `co_change = 同时改两处 / 改到任一处`（近 200 提交），克隆列表按它排序
-4. **死码候选的 `references`** —— 引用它的测试文件 + 行号 + 测试名转述
+1. **`--diff previous.json`** —— 按 id 给「已解决 / 新增 / 恶化」；卡着"克隆零增长能不能当指标"
+2. **共变率** —— `co_change = 同时改两处 / 改到任一处`（近 200 提交），克隆列表按它排序
+3. **死码候选的 `references`** —— 引用它的测试文件 + 行号 + 测试名转述
 
 ## 判据与命令
 
 ```powershell
 python -m compileall -q src test      # 语法
-python test/self_check.py             # 67 项 / 2.5 秒
-python test/mutate_check.py           # 6 变异必须全红（活的判据看守）
+python test/self_check.py             # 74 项 / 3.3 秒
+python test/mutate_check.py           # 7 变异必须全红（活的判据看守，约 28 秒）
 python src/vibe_lens.py --repo ..\koi --no-analyze
 ```
 
@@ -37,8 +36,9 @@ python src/vibe_lens.py --repo ..\koi --no-analyze
 
 ## 基线（带取数时刻，会漂）
 
-2026-12-03 20:33 扫 koi：**103 文件 / 0 孤儿 / 1 仅测试引用 / 6 克隆簇（13 成员）/ 16 板块标注 16-16 /
-结构标识 待处理 1 + 已认领 6 / 2 条红线 0 违规**。
+2026-12-03 20:56 扫 koi（HEAD `888839e`）：**104 文件 / 0 孤儿 / 1 仅测试引用 / 6 人工克隆簇 + 1 生成物簇 /
+生成物文件 2 个 / 16 板块标注 16-16 / 结构标识 待处理 0 + 已认领 5 + 生成物枢纽 1（`contract_types.dart` 扇入 43）/ 2 条红线 0 违规**。
+比上一版（103 文件 / 待处理 1）：koi 自己断了 `core/host` 那条环；文件 +1 是另一会话在写的新文件。
 koi 有另一个会话在活跃开发，数字随时会变——引用前先重扫并写时刻（规则 44）。
 
 ## 与 koi 的协作方式

@@ -297,6 +297,13 @@ function kickoffBrief(){
   if (ackS.length) {
     L.push(`已认领 ${ackS.length} 处（不算问题，但仍留在报告里）：${ackS.slice(0, 5).map(sigDesc).join("；")}${ackS.length > 5 ? " 等" : ""}`);
   }
+  const genHubs = R2.hubs_generated || [];
+  if (genHubs.length) {
+    L.push(`生成物枢纽 ${genHubs.length} 个（单列，不算人工枢纽、不算待处理）：`
+      + genHubs.slice(0, 4).map(h => `${h.file}（被 ${h.fan_in} 个文件引用${h.acked ? "，已认领" : ""}）`).join("、")
+      + (genHubs.length > 4 ? ` 等 ${genHubs.length} 个` : "")
+      + "——扇入大是生成器的性质，要改就改生成器，别手改这一份。");
+  }
   L.push(F.analyzer_ran
     ? `analyzer 独立眼线：${(F.analyzer_unused || []).length ? (F.analyzer_unused.length + " 条 unused 警告（明细 findings.json）") : "无警告"}。`
     : "analyzer 独立眼线：未跑（--no-analyze），不代表无警告。");
@@ -451,9 +458,15 @@ const sigPrompt = s => {
   const kind = s.kind === "cycle-file" ? "ack-cycle-file" : "ack-cycle";
   return AG(`项目里 ${s.pair.join(" 与 ")} 形成 import 环（互相可达）。请判断该用回调/接口倒置把环断开（指明谁该依赖谁），还是两者本是一体该合并；告诉我理由和你要动的位置。若是设计如此，写进规则库认领：--set-rule "${kind}: ${s.pair.join(" | ")} = 为什么"。`);
 };
-document.getElementById("structs").innerHTML = (openSig.length || ackedSig.length)
+// 生成物枢纽：不进"待处理"，但也不能悄悄消失（打标不是过滤）——单列一栏，扇入照报。
+const GENH = ((F.rules || {}).hubs_generated) || [];
+const genHubRow = GENH.length
+  ? `<div class="hint">生成物枢纽 ${GENH.length} 个（单列 · 不算人工枢纽 · 不进待处理）：${GENH.slice(0, 4).map(h => `${h.file}（被 ${h.fan_in} 个文件引用${h.acked ? "，已认领" : ""}）`).join("、")}${GENH.length > 4 ? ` 等 ${GENH.length} 个` : ""}——扇入大是生成器的性质，要拆该改生成器</div>`
+  : "";
+document.getElementById("structs").innerHTML = (openSig.length || ackedSig.length || GENH.length)
   ? openSig.map((s,i)=>`<div class="cluster" data-s="${i}" style="border-left:3px solid #22d3ee"><b>${sigLabel(s)}</b><span class="loc">${sigDetail(s)}</span></div>`).join("")
     + (ackedSig.length ? `<div class="hint">已认领 ${ackedSig.length} 处（不算问题，理由：${ackedSig.slice(0,3).map(s=>s.why||"").join("；")}${ackedSig.length>3?" 等":""}）</div>` : "")
+    + genHubRow
   : "<div class='hint'>无 ✅</div>";
 document.querySelectorAll("#structs .cluster").forEach(el => el.addEventListener("click", ()=>{
   const s = openSig[+el.dataset.s];

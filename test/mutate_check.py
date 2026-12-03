@@ -87,6 +87,12 @@ def m6_heal_rule_violation(d: Path):
     它证明违规清单是照着真实依赖边算的（不是把规则抄进来），同时扇入与认领匹配也会跟着变。"""
     return "掐断 a/one → b/uno 的 import（红线违规没被抓=没牙；扇入与认领匹配也要跟着变）", {"VL_RULES_HEALED": "1"}
 
+def m7_strip_generated_markers(d: Path):
+    """生成物标记被摘掉 → 打标/枢纽排除/克隆单列/认领这几条必须红。
+    这条盯的是"判据是不是真在看头部标记"：一个只认路径的假实现，摘了标记答案不变，
+    这些断言就全绿——变异存活，说明没牙。"""
+    return "摘掉头部 GENERATED 标记（只认路径的假实现抓不住）", {"VL_GEN_MARKERS_OFF": "1"}
+
 MUTATIONS = [
     ("M1 藏孤儿", m1_hide_orphan),
     ("M2 治死链", m2_heal_dead_chain),
@@ -94,6 +100,7 @@ MUTATIONS = [
     ("M4 标注错位", m4_labels_misplaced),
     ("M5 掐反查链", m5_break_trace_chain),
     ("M6 治红线", m6_heal_rule_violation),
+    ("M7 摘生成物标记", m7_strip_generated_markers),
 ]
 
 # ---------- 跑法 ----------
@@ -102,7 +109,7 @@ def run_self_check(fixture_dir: Path, script: Path, env_extra=None, timeout: int
     """子进程跑真实脚本（规则 21：在真实运行的副本上验行为，不 import 假装跑过）。"""
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
-    for k in ("VL_LABELS", "VL_TRACE_CHAIN_BROKEN", "VL_RULES_HEALED"):   # 本机环境污染会让基线假红
+    for k in ("VL_LABELS", "VL_TRACE_CHAIN_BROKEN", "VL_RULES_HEALED", "VL_GEN_MARKERS_OFF"):
         env.pop(k, None)
     env.update(env_extra or {})
     p = subprocess.run([sys.executable, str(script), str(fixture_dir)],
