@@ -231,7 +231,7 @@ python src/vibe_lens.py --repo <路径> --set-rule "ack-cycle: ui/lib/src/pages 
 ## 自检
 
 ```powershell
-python test/self_check.py    # 53 项断言 / 2.0 秒（2026-11-29 实测）；克隆行号必须能回源验证
+python test/self_check.py    # 59 项断言 / 2.2 秒（2026-12-03 实测）；克隆行号必须能回源验证
 python test/mutate_check.py  # 测试的牙齿：六处变异必须全红 / 约 15 秒（M5 反查答案跟着图变；M6 红线违规跟着边变）
 ```
 

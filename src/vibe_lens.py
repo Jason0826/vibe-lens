@@ -745,18 +745,28 @@ def scan_package(repo, pkg, pkg_name, analyze, fileset, owner, pkg_libs):
     test_roots = dart_files(pkg / "test") + dart_files(pkg / "integration_test")
     standalone = dart_files(pkg / "tool") + dart_files(pkg / "bin")
 
+    # 测试的 import 也要进图：只被测试引用的文件是"黄色候选"，不是零引用孤儿。
+    # （2026-12-03 koi 上抓到的真事故：category_browse_page.dart 只被两个检查脚本 import，
+    #   却被报成"零引用孤儿"——根因是测试的 import 从来没有进过图，test_only 永远是 0。）
+    test_seeds = set()
+    for tf in test_roots:
+        text = tf.read_text(encoding="utf-8", errors="replace")
+        for m in DIRECTIVE_RE.finditer(text):
+            t = resolve_spec(tf, m.group(1), lib, pkg_name, pkg_libs)
+            if t in fileset:
+                test_seeds.add(t)
     prod = bfs([main_file], edges) if main_file in fileset else set()
-    test_reach = bfs(test_roots, edges) if test_roots else set()
+    test_reach = bfs(test_seeds, edges) if test_seeds else set()
 
     rel = lambda p: rel_repo(p, repo)
     orphans, transitive_dead, test_only = [], [], []
     for f in lib_files:
         if f == main_file or f in prod:
             continue
-        if not imported_by.get(f):
+        if f in test_reach:
+            test_only.append(f)      # 测试到得了：黄色候选，不是孤儿
+        elif not imported_by.get(f):
             orphans.append(f)
-        elif f in test_reach:
-            test_only.append(f)
         else:
             transitive_dead.append(f)
 

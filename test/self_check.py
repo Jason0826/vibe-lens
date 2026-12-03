@@ -63,6 +63,25 @@ check(f"克隆行号全部可回源验证（{checked} 处）", line_truth and ch
 
 check("出厂语法门（产品沙盘 JS 可编译）", f.get("_gate") == [], str(f.get("_gate")))
 
+# ---- 死码分类：只被测试引用的文件必须是"黄色候选"，不许当成零引用孤儿 ----
+# 2026-12-03 在 koi 上抓到的真事故：category_browse_page.dart 只被两个检查脚本 import，
+# 却被报成"零引用孤儿"（红）。根因是测试的 import 根本没进图，所以 test_only 永远是 0。
+tr_root = Path(tempfile.mkdtemp()) / "testref"
+(tr_root / "lib").mkdir(parents=True)
+(tr_root / "test").mkdir()
+(tr_root / "pubspec.yaml").write_text("name: testref\n", encoding="utf-8")
+(tr_root / "lib" / "main.dart").write_text("import 'live.dart';\nvoid main() {}\n", encoding="utf-8")
+(tr_root / "lib" / "live.dart").write_text("String live() => 'L';\n", encoding="utf-8")
+(tr_root / "lib" / "only_tests.dart").write_text("String ot() => 'OT';\n", encoding="utf-8")
+(tr_root / "test" / "a_test.dart").write_text(
+    "import 'package:testref/only_tests.dart';\nvoid main() {}\n", encoding="utf-8")
+f_tr = vibe_lens.scan(tr_root, Path(tempfile.mkdtemp()) / "out", analyze=False,
+                      labels_path=Path(tempfile.mkdtemp()) / "l.json",
+                      rules_path=Path(tempfile.mkdtemp()) / "r.json")
+check("只被测试引用 = 黄色候选（不是零引用孤儿）",
+      f_tr["orphans"] == [] and f_tr["test_only"] == ["lib/only_tests.dart"],
+      f"orphans={f_tr['orphans']} test_only={f_tr['test_only']}")
+
 # 只读边界（边界 6 / 规则 10）：产物目录落在目标仓内必须被拒——
 # 体检仪不咬病人；把它变成机器判据，不靠"我记得只读"的自觉。
 import shutil
