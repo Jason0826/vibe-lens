@@ -466,18 +466,63 @@ check("没碰过的克隆是「无样本」，不是 0 分（0 样本 = 判不�
       (_ab1.get("co_change") or {}).get("commits_touching") == 0
       and (_ab1.get("co_change") or {}).get("rate") is None,
       str(_ab1.get("co_change")))
-# 同文件内的重复：文件级共变看不出两段是不是一起改，必须说"判不了"而不是给 0
+# 同文件内的重复：文件级共变看不出两段是不是一起改 —— 改用**行区间**取历史（git log -L）
 BODY_G = "".join(f"String gc{i}() => 'GC_{i}';\n" for i in range(1, 9))
 (_hroot / "lib" / "same_file.dart").write_text(BODY_G + "\n" + BODY_G, encoding="utf-8")
 _commit(_hroot, "c7: 同一文件里也放一份重复")
+# 只改第一份、第二份不动（同文件内的重复最常见的坏法：各改一边）
+_gl = (BODY_G + "\n" + BODY_G).splitlines()
+_gl[0] = "String gc1Edited() => 'GC_1';"
+(_hroot / "lib" / "same_file.dart").write_text("\n".join(_gl) + "\n", encoding="utf-8")
+_commit(_hroot, "c8: 只改第一份")
+_gl[0] = "String gc1() => 'GC_1';"
+(_hroot / "lib" / "same_file.dart").write_text("\n".join(_gl) + "\n", encoding="utf-8")
+_commit(_hroot, "c9: 又把第一份改回去")
+# 只出现过一次、从没被改过的同文件重复 = 样本太薄，判不了
+BODY_H = "".join(f"String hd{i}() => 'HD_{i}';\n" for i in range(1, 9))
+(_hroot / "lib" / "solo_pair.dart").write_text(BODY_H + "\n" + BODY_H, encoding="utf-8")
+_commit(_hroot, "c10: 一对从没动过的同文件重复")
 f_h2 = vibe_lens.scan(_hroot, _dtmp() / "out", analyze=False,
                       labels_path=_dtmp() / "l.json", rules_path=_dtmp() / "r.json")
 _same = next((c for c in f_h2["clones_human"]
               if {m["file"] for m in c["members"]} == {"lib/same_file.dart"}), {})
-check("同文件内的重复：共变率标「判不了」，不冒充「各自演进 0%」",
-      (_same.get("co_change") or {}).get("rate") is None
-      and "同一文件" in ((_same.get("co_change") or {}).get("reason") or ""),
+check("同文件内的重复：按行区间取历史，能看出「只改了一边」",
+      (_same.get("co_change") or {}).get("rate") is not None
+      and 0 < (_same.get("co_change") or {}).get("rate", 1) < 1
+      and (_same.get("co_change") or {}).get("commits_touching", 0) >= 3
+      and (_same.get("co_change") or {}).get("commits_together", 0) >= 1,
       str(_same.get("co_change")))
+_solo = next((c for c in f_h2["clones_human"]
+              if {m["file"] for m in c["members"]} == {"lib/solo_pair.dart"}), {})
+check("只碰过 1 次 = 样本太薄，不给分数（1 个样本判不了「一起改」）",
+      (_solo.get("co_change") or {}).get("rate") is None
+      and "样本太薄" in ((_solo.get("co_change") or {}).get("reason") or ""),
+      str(_solo.get("co_change")))
+# 行区间历史这个原语本身：改 A 段的提交不该出现在 B 段的名单里
+if hasattr(vibe_lens, "git_range_log"):
+    _rroot = Path(tempfile.mkdtemp()) / "rangelog"
+    _mkrepo(_rroot, "rangelog", {"lib/r.dart": "".join(f"String r{i}() => 'R{i}';\n" for i in range(1, 7))})
+    _git(_rroot, "init", "-q")
+    _commit(_rroot, "d1: 建文件")
+    _rl = (_rroot / "lib" / "r.dart").read_text(encoding="utf-8").splitlines()
+    _rl[1] = "String r2() => 'R2-edited';"
+    (_rroot / "lib" / "r.dart").write_text("\n".join(_rl) + "\n", encoding="utf-8")
+    _commit(_rroot, "d2: 只改第 2 行（A 段）")
+    _sha_a = _git(_rroot, "rev-parse", "HEAD").stdout.strip()
+    _rl = (_rroot / "lib" / "r.dart").read_text(encoding="utf-8").splitlines()
+    _rl[4] = "String r5() => 'R5-edited';"
+    (_rroot / "lib" / "r.dart").write_text("\n".join(_rl) + "\n", encoding="utf-8")
+    _commit(_rroot, "d3: 只改第 5 行（B 段）")
+    _sha_b = _git(_rroot, "rev-parse", "HEAD").stdout.strip()
+    _set_a = vibe_lens.git_range_log(_rroot, "lib/r.dart", 1, 3, 200) or set()
+    _set_b = vibe_lens.git_range_log(_rroot, "lib/r.dart", 4, 6, 200) or set()
+    check("行区间历史认得出「改的是哪一段」（改 A 段的提交不进 B 段名单）",
+          _sha_a in _set_a and _sha_a not in _set_b
+          and _sha_b in _set_b and _sha_b not in _set_a,
+          f"A={sorted(_set_a)} B={sorted(_set_b)}")
+    shutil.rmtree(_rroot.parent, ignore_errors=True)
+else:
+    check("行区间历史入口存在（git_range_log）", False)
 # 不是 git 仓：不许崩，也不许假装算出了 0
 f_nogit = vibe_lens.scan(FIXTURE, _dtmp() / "out", analyze=False,
                          labels_path=_dtmp() / "l.json", rules_path=_dtmp() / "r.json")

@@ -1132,6 +1132,7 @@ def print_diff(dif):
 # 只读 git log；不是 git 仓就说不可用，不猜（规则 11 / 20）。
 
 HISTORY_WINDOW = 200      # 默认看最近多少个提交（定义单点）
+MIN_CO_SAMPLES = 2        # 少于这么多个样本就不判（1 个样本分不出"一起改"还是"碰巧"）
 
 def history_unavailable_reason(repo):
     """共变率为什么算不了（算得了返回 None）。
@@ -1177,24 +1178,60 @@ def git_touch_log(repo, window):
             cur["files"].append(line)
     return commits
 
-def co_change(clones, commits, window):
+def git_range_log(repo, file, start, end, window):
+    """某个**行区间**被哪些提交改过（`git log -L 起,止:文件`，git 自己跟着这段走）。
+    同文件内的重复只有这条路能判：文件级的"改了这个文件"分不出改的是哪一段。
+    取不到返回 None（不是空集——"没改过"和"取不到"是两件事）。"""
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "log", f"-n{int(window)}", "--no-patch",
+                            "--pretty=format:%H", f"-L{int(start)},{int(end)}:{file}"],
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=60)
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
+        return None
+    if r.returncode != 0:
+        return None
+    return {ln.strip() for ln in (r.stdout or "").splitlines() if len(ln.strip()) == 40}
+
+def co_change(clones, commits, window, repo):
     """就地写 clone['co_change']，并按"该修的先后"重排：一起改的在前，无样本在最后。
-    0 次样本 → rate=None（无样本），不给 0 分——"没碰过"不等于"各自演进"（规则 20）。
-    **同文件内的重复判不了**：文件级的共变只看得见"改了这个文件"，两段在同一文件里时
-    一次提交会同时算到两段头上，那是个假信号。所以跨不到两个文件的簇一律 rate=None，
-    说清"判不了"，不冒充"各自演进"（这条是拿 koi 实测发现的：6 簇里 5 簇是同文件）。"""
+    三种情况一律不判（rate=None），绝不拿 0 分冒充结论（规则 20）：
+      · 样本 0 次 —— 窗口里根本没碰过
+      · 样本 1 次 —— 太薄，分不出"一起改"还是"碰巧"（MIN_CO_SAMPLES）
+      · 同文件内的重复而区间历史取不到 —— 说明白，不猜
+    跨文件的用文件级提交（一次提交改到几处一目了然）；同文件内的改用行区间（git log -L）。"""
     for c in clones:
         members = {m["file"] for m in c["members"]}
         if len(members) < 2:
-            c["co_change"] = {"window": window, "commits_touching": None, "commits_together": None,
+            sets, ok = [], True
+            for m in c["members"]:
+                s = git_range_log(repo, m["file"], m["start"], m["end"], window)
+                if s is None:
+                    ok = False
+                    break
+                sets.append(s)
+            if not ok:
+                c["co_change"] = {"window": window, "commits_touching": None,
+                                  "commits_together": None, "rate": None,
+                                  "reason": "同一文件内的重复：行区间历史取不到（git log -L 不可用），判不了"}
+                continue
+            touched = set().union(*sets)
+            together = set.intersection(*sets)
+        else:
+            hit = [s for s in commits if members & set(s["files"])]
+            touched = {s["sha"] for s in hit}
+            together = {s["sha"] for s in hit if len(members & set(s["files"])) >= 2}
+        n = len(touched)
+        if n == 0:
+            c["co_change"] = {"window": window, "commits_touching": 0, "commits_together": 0,
+                              "rate": None, "reason": "窗口里一次都没碰过——无样本，判不了"}
+        elif n < MIN_CO_SAMPLES:
+            c["co_change"] = {"window": window, "commits_touching": n, "commits_together": len(together),
                               "rate": None,
-                              "reason": "同一文件内的重复：文件级共变看不出两段是不是一起改，判不了"}
-            continue
-        touched = [s for s in commits if members & set(s["files"])]
-        together = [s for s in touched if len(members & set(s["files"])) >= 2]
-        c["co_change"] = {"window": window, "commits_touching": len(touched),
-                          "commits_together": len(together),
-                          "rate": (len(together) / len(touched)) if touched else None}
+                              "reason": f"样本太薄（只碰过 {n} 次）——分不出「一起改」还是「碰巧」，判不了"}
+        else:
+            c["co_change"] = {"window": window, "commits_touching": n,
+                              "commits_together": len(together), "rate": len(together) / n}
     return sorted(clones, key=lambda c: (-(c["co_change"]["rate"]
                                            if c["co_change"]["rate"] is not None else -1), -c["span"]))
 
@@ -1259,7 +1296,7 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
                "head": (commits[0]["sha"] if commits else None),
                "reason": None if commits is not None else why}
     if commits:
-        merged_clones = co_change(merged_clones, commits, history_window)
+        merged_clones = co_change(merged_clones, commits, history_window, repo)
     else:
         for c in merged_clones:
             c["co_change"] = {"window": history_window, "commits_touching": None,
