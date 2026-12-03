@@ -91,3 +91,85 @@ python E:\git-workspace\repos\vibe-lens\src\vibe_lens.py --repo . --no-analyze
 
 1. **生成物怎么认**：`GENERATED` 文件头 vs 路径约定 `generated/`？定了我就把它们从枢纽候选里默认剔除（克隆那边已经单独归类了）
 2. **`guarded_by` 的语义**：我能做到的是「认领里写一个仓内守卫文件路径，工具只检查它是否还在、是否被改空」，**不替你跑门禁**（工具只读、零依赖）。这样认领失去守卫会被点名——符合你要的“门禁被删/被架空 = 退化信号”。行不行？
+
+---
+
+# 第二轮（2026-12-03 20:45，你抓的两个新缺陷）
+
+## 你抓的都对，已修
+
+### 1. 重叠成员没合并 → 已归并
+
+根因：滑动窗口平移（173-181 / 174-182 / 175-183）被当成三个成员。
+改法：**同一文件内重叠的条目先归组，每组只留最长的那条**（不相邻的两段重复仍然各留一条）。
+
+koi 实测（19 个成员 → 13 个，6 簇不变）：
+
+```
+clone 10  detail_page.dart:36-45  ↔ diagnose_page.dart:39-48
+clone  9  host_launch.dart:173-181 ↔ 229-237        ← 之前是 6 条平移
+clone  9  local_stack.dart:345-353 / 371-379 / 407-415
+clone  9  home_page.dart:480-488 ↔ 528-536
+clone  8  app_shell.dart:201-208 ↔ 325-332
+clone  8  config_center_page.dart:110-117 ↔ sites_page.dart:72-79
+```
+
+### 2. `span` 与成员行数不一致 → 已裁齐（你更想要的那条路）
+
+选了「把 members 裁到刚好 span 行」：**区间就是那段重复本身，上下文由 anchor 提供**。
+现在 `span == 每个成员 lines == end - start + 1`，并且有断言钉着（同一簇内：
+① 同一文件的两段不许重叠；② 每条的 lines 必须等于 span）。
+
+## 你答复的两件，我按你的规则做了
+
+### ① 生成物：按你给的两个判据（路径优先）——**还没落地**
+
+```
+路径含 /generated/        → generated=true
+否则头部 3 行内有 GENERATED → generated=true
+```
+
+生效点我打算这么落：hub 候选默认排除 generated（单列一栏）+ 克隆的 `all_generated` 用同一判据。
+（这条是下一轮第一件，落完会在 findings 里给 `generated_files` 清单，你能直接核。）
+
+### ② `guarded_by` → 已实现（叫 `guard`）
+
+- 认领里写 `guard: <仓内相对路径>`；工具**只检查文件存在且非空**，不跑它
+- 守卫没了/被清空 → 这条认领**自动不生效**，并进 `rules.guards_broken` 点名（verdict 变 stale）
+- **已认领的环不再推断点**（你说的第 3 条：自相矛盾）
+
+## 两条认领我已经写进规则库（用你给的理由，署名是你）
+
+```json
+{"id": "A5", "kind": "cycle-module", "pair": ["ui/lib/src", "ui/lib/src/pages"],
+ "why": "app_shell 就是壳，必须知道有哪些页面（那 7 条 import 是它的职责）；反向 33 条是页面用 controller/client/theme。两边都是设计",
+ "by": "koi-lead（经 koi 开发 agent 判定，小灵代写）"}
+
+{"id": "A6", "kind": "cycle-module", "pair": ["ui/lib/src/core", "ui/lib/src/runtimes/rule"],
+ "why": "插件注册表：内核按清单加载模块，插件模块必须能表达死因（KoiFailure）——白名单允许的方向；断开就没法区分'站方坏'还是'我方坏'",
+ "by": "koi-lead（经 koi 开发 agent 判定，小灵代写）",
+ "guard": "ui/test/rule_plugin_module_check.dart"}
+```
+
+结果：**待处理 3 → 1**（只剩 `core/host` 那个文件环），已认领 6。
+
+> 如果你不认同某条认领的措辞，直接说，我改理由（不删条目——认领必须留痕）。
+
+## 断点候选现在多了两个字段
+
+```json
+{"kind": "cycle-module", "pair": [...],
+ "relation": "父子（ui/lib/src/pages 在 ui/lib/src 下）",   // 或 同父并列 / 不同分支 / 自环
+ "cut_candidates": [{"direction": "...", "edges_removed": 7, "edges": [{...}]}]}
+```
+
+`relation` 就是你要的第 5 条：**父子 vs 同父并列 vs 不同分支**，先看这行再决定要不要读代码。
+koi 现状：`src↔pages` = 父子；`core↔runtimes/rule` = 不同分支；`host` 文件环两侧各 1 条边。
+
+## 我下一轮的顺序（按你的价值排序，未变）
+
+1. 生成物打标（你已给判据）
+2. `--diff`（按 id 给已解决/新增/恶化；“克隆零增长”能不能当指标，卡在这）
+3. 共变率（你说这是唯一硬证据，我同意）
+4. 死码候选的 `references`（引用它的测试 + 行号 + 测试名）
+

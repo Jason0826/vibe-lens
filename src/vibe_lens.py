@@ -265,7 +265,19 @@ def set_rule(path: Path, repo: Path, raw: str, by: str):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     return data
 
-def evaluate_rules(rules, modules, nodes, edges, cycles_file, cycles_module, path, repo_name):
+def _guard_alive(repo, guard):
+    """认领里写的"仓内守卫"还在不在：只检查文件存在且非空，**不替人跑门禁**（工具只读、零依赖）。
+    守卫没了 = 这条认领失去保护，要按 stale 点名——这正是它能管的退化信号（规则 12/49）。"""
+    if not guard:
+        return None
+    try:
+        p = Path(repo) / guard
+        return p.is_file() and p.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def evaluate_rules(rules, modules, nodes, edges, cycles_file, cycles_module, path, repo_name, repo=None):
     """把规则库套到扫描结果上。返回 findings['rules'] + findings['signals']。
     signals = 环与枢纽的信号流；被认领的仍在名单里（带理由），只是不算"待处理"。
     空样本不是判决：没声明规则就是 verdict=undeclared，不是 pass。"""
@@ -302,25 +314,35 @@ def evaluate_rules(rules, modules, nodes, edges, cycles_file, cycles_module, pat
     for a in acks:
         key = ("hub", a["file"]) if a["kind"] == "hub" else (a["kind"], tuple(sorted(a["pair"])))
         ack_map[key] = a
-    signals, used = [], set()
+    signals, used, broken_guards = [], set(), []
+
+    def ack_state(kind, key):
+        """返回 (认领对象 or None, 这条认领是否真的生效)。守卫文件没了就不生效——认领失去保护。"""
+        a = ack_map.get(key)
+        if not a:
+            return None, False
+        used.add(key)
+        alive = _guard_alive(repo, a.get("guard"))
+        if alive is False:
+            broken_guards.append({"id": a.get("id"), "kind": kind, "key": a.get("file") or a.get("pair"),
+                                  "guard": a.get("guard"), "why": a.get("why")})
+            return a, False
+        return a, True
+
     for pair in cycles_module:
-        key = ("cycle-module", tuple(sorted(pair)))
-        a = ack_map.get(key)
-        if a: used.add(key)
+        a, live = ack_state("cycle-module", ("cycle-module", tuple(sorted(pair))))
         signals.append({"kind": "cycle-module", "pair": list(pair),
-                        "acked": bool(a), "why": (a or {}).get("why"), "by": (a or {}).get("by")})
+                        "acked": live, "why": (a or {}).get("why"), "by": (a or {}).get("by"),
+                        "guard": (a or {}).get("guard"),
+                        "guard_alive": _guard_alive(repo, (a or {}).get("guard"))})
     for pair in cycles_file:
-        key = ("cycle-file", tuple(sorted(pair)))
-        a = ack_map.get(key)
-        if a: used.add(key)
+        a, live = ack_state("cycle-file", ("cycle-file", tuple(sorted(pair))))
         signals.append({"kind": "cycle-file", "pair": list(pair),
-                        "acked": bool(a), "why": (a or {}).get("why"), "by": (a or {}).get("by")})
+                        "acked": live, "why": (a or {}).get("why"), "by": (a or {}).get("by")})
     for h in hubs:
-        key = ("hub", h["file"])
-        a = ack_map.get(key)
-        if a: used.add(key)
+        a, live = ack_state("hub", ("hub", h["file"]))
         signals.append({"kind": "hub", "file": h["file"], "fan_in": h["fan_in"],
-                        "acked": bool(a), "why": (a or {}).get("why"), "by": (a or {}).get("by")})
+                        "acked": live, "why": (a or {}).get("why"), "by": (a or {}).get("by")})
     orphan_acks = [{"id": a.get("id"), "kind": a["kind"], "key": a.get("file") or a.get("pair"),
                     "why": a.get("why")}
                    for a in acks if ((("hub", a["file"]) if a["kind"] == "hub"
@@ -328,10 +350,10 @@ def evaluate_rules(rules, modules, nodes, edges, cycles_file, cycles_module, pat
     open_signals = [s for s in signals if not s["acked"]]
     # 判定四态：违规 / 空转 / 通过 / 未声明。
     # 注意两条不许糊：① 没声明规则（或一条红线都没立、只有认领）→ undeclared，不是通过；
-    # ② 红线指向已消失的板块 → stale，那段保护根本不存在（规则 20：空样本不是判决）。
+    # ② 红线指向已消失的板块 / 认领的守卫文件没了 → stale，那段保护根本不存在（规则 20）。
     verdict = ("undeclared" if (rules is None or not deny) else
                "violated" if violations else
-               "stale" if (orphan_deny or orphan_acks) else "pass")
+               "stale" if (orphan_deny or orphan_acks or broken_guards) else "pass")
     return {
         "path": str(path), "repo": repo_name,
         "exists": rules is not None, "version": RULES_VERSION,
@@ -344,6 +366,7 @@ def evaluate_rules(rules, modules, nodes, edges, cycles_file, cycles_module, pat
         "acks_declared": len(acks), "acks_applied": len(used), "orphan_acks": orphan_acks,
         "hub_threshold": HUB_FANIN,
         "signals_open": len(open_signals), "signals_acked": len(signals) - len(open_signals),
+        "guards_broken": broken_guards,
         "verdict": verdict,
     }, signals
 
@@ -436,6 +459,23 @@ def assign_modules(lib_files, rel):
         merged += len(files_of[d])
         del files_of[d]
     return {x: d for d, fs in files_of.items() for x in fs}, merged
+
+def _relation(a, b):
+    """两个板块的结构关系：父子 / 同父并列 / 不同分支。
+    同样一句"互相 import"，父子是"子目录回引父"（常常是正常的），并列才是真的跨层缠绕——
+    这层信息决定要不要断，不该让读代码的人自己去推（koi 的 agent 第 5 条）。"""
+    if a == b:
+        return "自环"
+    if b.startswith(a + "/"):
+        return f"父子（{b} 在 {a} 下）"
+    if a.startswith(b + "/"):
+        return f"父子（{a} 在 {b} 下）"
+    pa = a.rsplit("/", 1)[0] if "/" in a else "/"
+    pb = b.rsplit("/", 1)[0] if "/" in b else "/"
+    if pa == pb:
+        return f"同父并列（都在 {pa} 下）"
+    return f"不同分支（{pa} ↔ {pb}）"
+
 
 def _mutual(edges, members):
     """这些节点在给定边集里还两两互达吗（用来判断"删掉这条边，环还在不在"）。"""
@@ -704,21 +744,33 @@ def find_clones(files, rel):
             clusters.append(list(entries))
     result = []
     for c in clusters:
+        # 同一文件内的重叠条目 = 滑动窗口的平移（173-181 / 174-182 / 175-183 是同一段）。
+        # 不归并的话，一处重复会报成三条，人核的时候要把同一段读三遍，数字也虚高。
+        groups = []
+        for e in sorted(c, key=lambda x: (x[0], x[1])):
+            for g in groups:
+                if g[0][0] == e[0] and e[1] <= max(x[2] for x in g):
+                    g.append(e)
+                    break
+            else:
+                groups.append([e])
+        kept = [max(g, key=lambda e: e[2] - e[1]) for g in groups]   # 每组只留最长的那条
+        L = min(e[2] - e[1] + 1 for e in kept)                        # 裁齐到公共长度：区间就是那段重复本身
         members = []
-        for f, a, b, w in c:
+        for f, a, b, w in kept:
             raw = raws.get(f) or []
             # anchor = 这段的第一行原文：给人/给 agent 一个能直接 grep 的锚点，
             # 否则只有区间号，得肉眼翻文件找（koi 的 agent 反馈过这一条）
             anchor = raw[a - 1].strip()[:72] if 0 < a <= len(raw) else ""
-            members.append({"file": rel(f), "start": a, "end": b, "lines": b - a + 1,
+            members.append({"file": rel(f), "start": a, "end": a + L - 1, "lines": L,
                             "anchor": anchor, "sample": w[:3]})
         files_in = {m["file"] for m in members}
         # 稳定 id：按**重复的内容**取哈希，行号上下挪动 id 不变（提交信息里能写"消掉 clone-xxxx"）
-        biggest = max(c, key=lambda e: e[2] - e[1] + 1)
+        biggest = max(kept, key=lambda e: e[2] - e[1])
         cid = "clone-" + hashlib.md5("\n".join(biggest[3]).encode()).hexdigest()[:12]
         result.append({
             "id": cid,
-            "span": max(m["lines"] for m in members),
+            "span": L,
             "cross_file": len(files_in) > 1,
             "all_generated": all(GEN_SEGMENT in "/" + f for f in files_in),
             "members": members,
@@ -964,7 +1016,7 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     rules_out, signals = evaluate_rules(
         rule_data, findings["modules"], all_nodes, all_edges,
         findings["structure"]["cycles_file"], findings["structure"]["cycles_module"],
-        rules_path, repo.name)
+        rules_path, repo.name, repo=repo)
     findings["rules"] = rules_out
     findings["signals"] = signals
 
@@ -1001,8 +1053,14 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
         if ma and mb and ma != mb:
             mod_edges[(ma, mb)].append((e["source"], e["target"]))
     for s in signals:
+        # 已认领的环不再推荐断点：认领=“这个方向是我们定的”，再推“删那条边”等于自相矛盾
+        # （koi 的 agent 明确反馈过：core ↔ rule 已认领，却每轮还推删 rule_adapter 那一行）
+        if s["kind"] in ("cycle-module", "cycle-file") and s["acked"]:
+            s["cut_candidates"] = []
+            continue
         if s["kind"] == "cycle-module":
             members = list(s["pair"])
+            s["relation"] = _relation(members[0], members[1])
             cands = []
             # 断点按"方向"给：模块之间的环，断一条文件 import 往往没用（同一个方向常有多条），
             # 所以候选 = 断掉 a→b 这一整条方向，并列出需要动的那几行。

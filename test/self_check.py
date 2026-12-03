@@ -77,6 +77,26 @@ for c in cross:
             anchor_ok = False; print(f"      lines 与区间不符: {m['file']} {m['start']}-{m['end']}")
 check(f"每处克隆都带 anchor（首行原文）且行数等于区间（{anchor_n} 处）", anchor_ok and anchor_n > 0)
 
+# ---- 同一簇里不许有"同一段报多次"（滑动窗口的平移），且每条行数必须等于 span ----
+# 2026-12-03 koi 的 agent 抓到：19 个成员里 8 个是同一个块的平移（173-181/174-182/175-183），
+# 他为了核一条把同一段读了三遍。数字虚高只是后果之一，"照着做不了"才是主因。
+dup_ok, dup_msg = True, []
+for c in f["clones_human"]:
+    per = {}
+    for m in c["members"]:
+        per.setdefault(m["file"], []).append((m["start"], m["end"], m["lines"]))
+    for file, segs in per.items():
+        segs.sort()
+        for i in range(1, len(segs)):
+            if segs[i][0] <= segs[i-1][1]:
+                dup_ok = False
+                dup_msg.append(f"{file}: {segs[i-1]} 与 {segs[i]} 重叠")
+    lens = {m["lines"] for m in c["members"]}
+    if lens != {c["span"]}:
+        dup_ok = False
+        dup_msg.append(f"span={c['span']} 但成员行数={sorted(lens)}（{c['id']}）")
+check("同一簇内不重复报同一段，且每条行数 == span", dup_ok, "; ".join(dup_msg[:3]))
+
 check("出厂语法门（产品沙盘 JS 可编译）", f.get("_gate") == [], str(f.get("_gate")))
 
 # ---- 死码分类：只被测试引用的文件必须是"黄色候选"，不许当成零引用孤儿 ----
@@ -321,14 +341,18 @@ if hasattr(vibe_lens, "evaluate_rules"):
           str([(s["kind"], s.get("pair") or s.get("file"), s["acked"]) for s in f_r["signals"]]))
 
     # ---- 断点候选：环的价值全在"断哪条边"（koi 的 agent 反馈：grep 三次才找到反向边）----
-    cyc_sig = [s for s in f_r["signals"] if s["kind"].startswith("cycle-")]
+    # 注意用 f_no（没立规则）：已认领的环**故意不再推断点**（否则跟"这是我们定的方向"自相矛盾）
+    cyc_sig = [s for s in f_no["signals"] if s["kind"].startswith("cycle-")]
     check("每个环都给出「断哪条边」的候选（不是只报有个环）",
           bool(cyc_sig) and all(s.get("cut_candidates") for s in cyc_sig),
           str([(s["kind"], s.get("cut_candidates")) for s in cyc_sig]))
     all_sites = [c for s in cyc_sig for c in s["cut_candidates"] for c in c["edges"]]
     check("断点候选带 file:line 与 import 文本（能直接照着删）",
           bool(all_sites) and all(c.get("line", 0) > 0 and c.get("import") for c in all_sites),
-          str([[c.get("file"), c.get("line"), c.get("import")] for c in all_sites]))
+          str([[c.get("file"), c.get("line"), c.get("import")] for c in all_sites[:3]]))
+    check("已认领的环不再推荐断点（认领 = 这个方向是我们定的）",
+          all(s["cut_candidates"] == [] for s in f_r["signals"] if s["kind"].startswith("cycle-")),
+          str([(s["kind"], s["cut_candidates"]) for s in f_r["signals"] if s["kind"].startswith("cycle-")]))
     # 候选必须真的能断环：照着它给的 file:line 全删掉，重扫后这个环应当消失。
     import shutil
     mod_cyc = next((s for s in cyc_sig if s["kind"] == "cycle-module"), None)
@@ -352,6 +376,38 @@ if hasattr(vibe_lens, "evaluate_rules"):
               gone == [], f"断完仍有环: {gone}")
     else:
         check("照候选断点删掉后环消失（夹具里没有可用候选）", False, str(mod_cyc))
+
+    # ---- guarded_by：认领可以指向仓内守卫文件；守卫没了，认领自动失效并点名 ----
+    # （koi 的 agent：认领必须带署名；守卫消失/变空 → stale；工具不替人跑门禁，只查文件）
+    import shutil as _sh
+    gtmp = Path(tempfile.mkdtemp()) / "rulesfix"     # 目录名要和规则库里的 repo 字段一致（同名校验）
+    _sh.copytree(rrepo, gtmp)
+    gfile = Path(tempfile.mkdtemp()) / "guard_rules.json"
+    gfile.write_text(json.dumps({
+        "repo": "rulesfix", "version": 1,
+        "deny": [{"id": "D1", "from": "lib/a", "to": ["lib/b"], "except": [], "why": "测试用",
+                  "by": "test", "at": "2026-12-03"}],
+        "acks": [{"id": "A1", "kind": "cycle-module", "pair": ["lib/a", "lib/b"],
+                  "why": "注册表方向，由门禁守着", "by": "lead", "at": "2026-12-03",
+                  "guard": "test/guard_check.dart"}],
+    }, ensure_ascii=False), encoding="utf-8")
+    f_g1 = vibe_lens.scan(gtmp, Path(tempfile.mkdtemp()) / "out", analyze=False,
+                          labels_path=Path(tempfile.mkdtemp()) / "l.json", rules_path=gfile)
+    gsig = [s for s in f_g1["signals"] if s["kind"] == "cycle-module"][0]
+    # verdict 是单值：真有红线被踩时 violated 优先（那更急），所以这里不拿 verdict 当唯一断言——
+    # 断言的是"认领没生效 + 守卫破了被点名"这两件事本身（stale 的部分单独列在 guards_broken 里）
+    check("守卫文件不存在 → 认领不算数（并进 guards_broken）",
+          gsig["acked"] is False and len(f_g1["rules"]["guards_broken"]) == 1
+          and f_g1["rules"]["verdict"] == "violated",
+          f"acked={gsig['acked']} broken={f_g1['rules']['guards_broken']} verdict={f_g1['rules']['verdict']}")
+    (gtmp / "test").mkdir(exist_ok=True)
+    (gtmp / "test" / "guard_check.dart").write_text("void main() {}\n", encoding="utf-8")
+    f_g2 = vibe_lens.scan(gtmp, Path(tempfile.mkdtemp()) / "out", analyze=False,
+                          labels_path=Path(tempfile.mkdtemp()) / "l.json", rules_path=gfile)
+    gsig2 = [s for s in f_g2["signals"] if s["kind"] == "cycle-module"][0]
+    check("守卫文件在 → 认领生效、且不再给它推断点",
+          gsig2["acked"] is True and gsig2["cut_candidates"] == [] and f_g2["rules"]["guards_broken"] == [],
+          f"acked={gsig2['acked']} cuts={gsig2['cut_candidates']}")
     check("空洞认领被点名（认领的枢纽不存在）",
           [a["id"] for a in f_r["rules"]["orphan_acks"]] == ["A2"], str(f_r["rules"]["orphan_acks"]))
 

@@ -57,6 +57,29 @@
    "by": "agent:小灵",
    "at": "2026-12-03 16:43",
    "file": "ui/lib/src/client/koi_client.dart"
+  },
+  {
+   "id": "A5",
+   "kind": "cycle-module",
+   "why": "app_shell 就是壳，必须知道有哪些页面（那 7 条 import 是它的职责）；反向 33 条是页面用 controller/client/theme。两边都是设计，不是缠绕 —— 由 koi 开发 agent 判定",
+   "by": "koi-lead（经 koi 开发 agent 判定，小灵代写）",
+   "at": "2026-12-03 20:40",
+   "pair": [
+    "ui/lib/src",
+    "ui/lib/src/pages"
+   ]
+  },
+  {
+   "id": "A6",
+   "kind": "cycle-module",
+   "why": "插件注册表：内核按清单加载模块，插件模块必须能表达死因（KoiFailure）——这是白名单允许的方向，断开就没法区分'站方坏'还是'我方坏'。方向由 rule_plugin_module_check 的 75 条判据守着",
+   "by": "koi-lead（经 koi 开发 agent 判定，小灵代写）",
+   "at": "2026-12-03 20:40",
+   "guard": "ui/test/rule_plugin_module_check.dart",
+   "pair": [
+    "ui/lib/src/core",
+    "ui/lib/src/runtimes/rule"
+   ]
   }
  ],
  "updated": "2026-12-03 16:43"
