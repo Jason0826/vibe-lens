@@ -1029,6 +1029,9 @@ def main():
           + (f"，未标注 {len(lb['unlabeled'])} 个" if not lb["exists"] else ""))
     if not lb["exists"]:
         print(f"  提示：标注库还没有——{labels_path}；用 --set-label 「板块=职责」写入")
+    elif lb["unlabeled"]:
+        print(f"  提示：{len(lb['unlabeled'])} 个板块没写职责——先读实现（至少读到公开契约/类名）再写，"
+              f"句子要能回答「改它会波及谁」，写完带 --label-by 留名")
     rd = f["rules"]
     print(f"结构标识 待处理 {rd['signals_open']} 处 / 已认领 {rd['signals_acked']} 处"
           + (f"，空洞认领 {len(rd['orphan_acks'])} 条（信号已不存在）" if rd["orphan_acks"] else ""))

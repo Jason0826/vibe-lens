@@ -13,6 +13,10 @@ python src/vibe_lens.py --repo <路径> --no-analyze   # 跳过 dart analyze（�
 # 板块职责标注（"这块代码是干嘛的"——地图答不了，靠人/agent 的判断）
 python src/vibe_lens.py --repo <路径> --set-label "ui/lib/src/pages=全部页面容器" --label-by "agent:xxx"
 #   --set-label 可重复；--label-by 留名（谁说的）；--labels 指定别的标注库路径
+#   写法要求（判断要有出处，见 AGENTS.md 通用原则 53）：
+#     · 写之前先读实现——至少读到公开契约、类名、调用关系，只看文件名会写出不存在的东西
+#     · 这句话要能回答"改它会波及谁"（例：「播放后端：接口 PlayRequest + mpv/系统播器/URL 打开三种实现」）
+#     · 写完带 --label-by；工具只负责存 / 显示 / 点名陈旧，不判断写得对不对
 
 # 功能反查（只读查询：这句话的功能在哪、改它会碰到谁；不写任何产物，约 1 秒）
 python src/vibe_lens.py --repo <路径> --trace "线路"

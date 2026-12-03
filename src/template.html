@@ -497,8 +497,9 @@ if (unLab.length) {
   const cmd = shown.map(m => `--set-label "${m}=一句话职责"`).join(" ");
   document.getElementById("labelask").innerHTML =
     `<div class="hint" style="color:#d8a834">${unLab.length} 个板块还没写"各管什么"——地图知道谁连谁，但没人说它是干嘛的。</div>`
-    + AG(`请读一遍这些板块的代码，逐块给出一句话职责，一次性写成标注（目标仓只读，标注只写 vibe-lens 自己的库）：
-python src/vibe_lens.py --repo <仓库> ${cmd}
+    + AG(`请读一遍这些板块的代码，逐块给出一句话职责，一次性写成标注（目标仓只读，标注只写 vibe-lens 自己的库）。
+写之前先读到公开契约、类名、调用关系——只看文件名会写出代码里不存在的东西；每句话要能回答"改它会波及谁"；写完带 --label-by 留名（判断要有出处）：
+python src/vibe_lens.py --repo <仓库> ${cmd} --label-by "agent:你的名字"
 待标注板块：${shown.join("、")}${unLab.length > 8 ? `（另有 ${unLab.length - 8} 个）` : ""}`);
 }
 if ((LBS.orphan_labels || []).length) {
