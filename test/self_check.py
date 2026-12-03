@@ -532,6 +532,64 @@ check("非 git 仓：历史不可用要如实说，克隆不给共变率",
       str(f_nogit.get("history")))
 shutil.rmtree(_hroot.parent, ignore_errors=True)
 
+# ---- 死码候选的 references：import 图说没人引用它，但名字可能还活在别处 ----
+# koi 的 agent 原话：删掉一个文件之前，我想知道有没有测试在**字符串里**点它的名、
+# 哪个脚本按路径调它。import 图答不了这个（那不算 import），所以另查一遍文本。
+_rref = Path(tempfile.mkdtemp()) / "refsfix"
+_mkrepo(_rref, "refsfix", {
+    "lib/main.dart": "void main() {}\n",
+    "lib/gone.dart": "/// 没人 import 它（这个文件该删）\nclass GoneWidget {\n  const GoneWidget();\n}\n",
+    "lib/quiet.dart": "class Quiet {\n  const Quiet();\n}\n",
+    "test/cleanup_test.dart": ("import 'package:test/test.dart';\n"
+                               "void main() {\n"
+                               "  group('清理检查', () {\n"
+                               "    test('gone.dart 应该已被删掉', () {\n"
+                               "      expect(true, isTrue);\n"
+                               "    });\n"
+                               "  });\n"
+                               "}\n"),
+    "tool/probe.dart": "// 这个脚本以前会检查 gone.dart 是否还在\nvoid main() {}\n",
+    # 黄色候选（仅测试引用）：它的"点名"就是哪个测试 import 了它、第几行
+    "lib/only_tests.dart": "class OnlyTestsHelper {\n  const OnlyTestsHelper();\n}\n",
+    "test/only_test.dart": ("import 'package:refsfix/only_tests.dart';\n"
+                            "void main() {\n"
+                            "  test('helper 还在用', () {});\n"
+                            "}\n"),
+})
+# 再加 6 个脚本点名它：超过上限要能看见"列了几条、总共几条"
+for _i in range(1, 7):
+    (_rref / "tool").mkdir(parents=True, exist_ok=True)
+    (_rref / "tool" / f"probe{_i}.dart").write_text(
+        f"// 也检查 gone.dart（{_i}）\nvoid main() {{}}\n", encoding="utf-8")
+f_ref = vibe_lens.scan(_rref, _dtmp() / "out", analyze=False,
+                       labels_path=_dtmp() / "l.json", rules_path=_dtmp() / "r.json")
+_refs = f_ref.get("dead_references") or {}
+_gone = _refs.get("lib/gone.dart") or {}
+_items = _gone.get("items") or []
+check("死码候选点名：测试里那句（含测试名转述）与脚本里的路径都抓得到",
+      {i["file"] for i in _items} >= {"test/cleanup_test.dart", "tool/probe.dart"}
+      and any(i["file"] == "test/cleanup_test.dart" and i["kind"] == "test"
+              and i["test_name"] == "gone.dart 应该已被删掉" for i in _items)
+      and any(i["file"] == "tool/probe.dart" and i["kind"] == "name" for i in _items),
+      str(_items[:3]))
+check("点名清单的行号能回源（那一行上真有它的名字）",
+      bool(_items) and all(("gone.dart" in (_rref / i["file"]).read_text(encoding="utf-8").splitlines()[i["line"] - 1])
+                           or ("GoneWidget" in (_rref / i["file"]).read_text(encoding="utf-8").splitlines()[i["line"] - 1])
+                           for i in _items),
+      str([(i["file"], i["line"]) for i in _items]))
+check("文件自己提到自己不算引用（否则每个死码文件都会自证还活着）",
+      bool(_items) and all(i["file"] != "lib/gone.dart" for i in _items), str(_items))
+check("超过上限要报数（列 5 条 + 总共几条），取舍可见",
+      _gone.get("count", 0) >= 8 and len(_items) <= 5, f"count={_gone.get('count')} shown={len(_items)}")
+check("没人点名的死码给空清单（不是缺字段，也不是报错）",
+      "lib/quiet.dart" in _refs and (_refs["lib/quiet.dart"].get("items") or []) == []
+      and _refs["lib/quiet.dart"].get("count") == 0, str((_refs or {}).get("lib/quiet.dart")))
+_ot = (_refs.get("lib/only_tests.dart") or {}).get("items") or []
+check("黄色候选（仅测试引用）点名到「哪个测试、第几行」",
+      any(i["file"] == "test/only_test.dart" and i["kind"] == "import" and i["line"] == 1 for i in _ot),
+      str(_ot))
+shutil.rmtree(_rref.parent, ignore_errors=True)
+
 # ---- 语义标注（板块"各管什么"）：标注库在 vibe-lens 自己这边，目标仓只读 ----
 # 断言重点不是"有个数字"，而是标注落在正确板块上、陈旧标注被点名、写标注不碰目标仓。
 LBL_TEXT = "夹具主逻辑与入口"

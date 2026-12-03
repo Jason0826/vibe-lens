@@ -1,7 +1,7 @@
 # state.md — vibe-lens 接手须知
 
-> 最后核对：2026-12-03 21:50（HEAD 见 `git log -1`；本轮 = 共变率补上同文件那一半）
-> 新会话第一句：**读 docs/state.md 的接手须知，接着做「死码候选的 references」**
+> 最后核对：2026-12-03 22:05（HEAD 见 `git log -1`；本轮 = 死码点名，koi 的四轮清单清空）
+> 新会话第一句：**读 docs/state.md 的接手须知；koi 的反馈清单已全清，下一件从 README 候选池挑**
 
 ## 现在到哪了
 
@@ -18,18 +18,20 @@
 | 前一轮 | **生成物打标**：`is_generated` 一处判据（路径 `/generated/` 或头部 3 行 `GENERATED`），枢纽候选默认排除 + `rules.hubs_generated` 单列（认领照样生效，A1 不退化），克隆 `all_generated` 同源，`findings.generated_files` 清单；变异 6→7（M7 摘标记） |
 | 本轮 | **前后对比 `--diff`**：按身份比两次扫描（克隆=内容 id、死码/枢纽=路径、环=(kind,成员)、红线=(规则,边)），四类结论：已解决 / 新增 / 变严重 / 程度减轻；为分清「文件被删」与「文件被修好」加了 `findings.files`，`SCHEMA_VERSION` 1→2；**克隆零增长 = `diff.clones.grew == false`**；右栏徽章 + 开工单一行。自检 74→83 |
 | 再一轮 | **共变率** `--history-window N`：`同时改两处 / 改到任一处`（只读 git log）。建议层跟着证据改：克隆卡与 agent 问题单按共变率给不同建议（0% 就说"长得像不等于重复，别硬抽"）。三条边界：0 样本 = 无样本（不给 0 分）· 同文件内重复**判不了** · **目标不是 git 仓根就拒算**（`git log` 会往上找到外层仓，自检抓到的真事故）。自检 83→89 |
-| 本轮 | **共变率补上同文件那一半**：跨文件用文件级提交，同文件改用**行区间** `git log -L 起,止:文件`（git 自己跟着这段走）。实测代价 **+0.66 秒**（11 个区间）——低于预设的 2 秒线，直接默认开，不做开关。补 **`MIN_CO_SAMPLES = 2`**：样本只有 1 次说"样本太薄"，不给分数。自检 89→91。koi 现在：**一起改 1 簇（`host_launch` 173/229 = 50%）/ 各自演进 4 簇 / 判不了 1 簇**——6 簇里 4 簇其实是"长得像" |
+| 本轮 | **死码点名** `findings.dead_references`：每个死码候选（孤儿 / 传递死码 / 仅测试引用）给一份"谁提起过它的名字"清单——文件名 + 它定义的类名，带 `file:line`、`kind`（import / test / name）与最近的**测试名转述**；每档列 5 条 + 报总数；**文件自己提到自己不算引用**。koi 实测：唯一黄色候选被点名 **6 处**（两个检查脚本 import + 两条测试在用）→ **它不是垃圾，是活代码**。自检 91→97 |
 
-## 下一件（按 koi 的 agent 排的价值序）
+## 下一件（koi 的四轮反馈清单已全清：生成物打标 / `--diff` / 共变率 / 死码点名）
 
-1. **死码候选的 `references`** —— 引用它的测试文件 + 行号 + 测试名转述（koi 排的最后一件）
+1. **README 候选池 0：v0.1.1 快修包** —— 版本号 + CHANGELOG（能力已堆一大批，该给个版本坐实；顺带把"改名后的字段"过一遍）
+2. 之后二选一：**候选池 4 TS 产品级**（soulbridge 当狗粮，v1 验收线③的载体）或 **候选池 5 健康摘要**（打开 3 秒给三个数字 + 最该看的三个点）
+3. 挂账未做：`findings` 里 `dead_references` 只扫本包（跨包同名文件不查，已在输出里写明 scope）
 
 ## 判据与命令
 
 ```powershell
 python -m compileall -q src test      # 语法
-python test/self_check.py             # 91 项 / 8.5 秒（含两个真建 git 仓的夹具）
-python test/mutate_check.py           # 7 变异必须全红（活的判据看守，约 30–77 秒随负载）
+python test/self_check.py             # 97 项 / 10.0 秒（含两个真建 git 仓的夹具）
+python test/mutate_check.py           # 7 变异必须全红（活的判据看守，约 30–90 秒随负载）
 python src/vibe_lens.py --repo ..\koi --no-analyze
 python src/vibe_lens.py --repo ..\koi --no-analyze --diff out\koi\findings.json   # 和上一次比
 python src/vibe_lens.py --repo ..\koi --no-analyze --history-window 50            # 共变率看多长历史
@@ -39,9 +41,9 @@ python src/vibe_lens.py --repo ..\koi --no-analyze --history-window 50          
 
 ## 基线（带取数时刻，会漂）
 
-2026-12-03 21:45 扫 koi（HEAD `888839e`）：**105 文件 / 0 孤儿 / 1 仅测试引用 / 6 人工克隆簇 + 1 生成物簇 /
-生成物文件 2 个 / 16 板块标注 16-16 / 结构标识 待处理 0 + 已认领 5 + 生成物枢纽 1（`contract_types.dart` 扇入 43）/ 2 条红线 0 违规 /
-只读审计 230 文件指纹一致 / 共变率近 200 提交：一起改 1 + 各自演进 4 + 判不了 1**。
+2026-12-03 22:00 扫 koi（HEAD `888839e`）：**105 文件 / 0 孤儿 / 1 仅测试引用 / 6 人工克隆簇（一起改 1 + 各自演进 4 + 判不了 1）/
+1 生成物簇 / 生成物文件 2 个 / 16 板块标注 16-16 / 结构标识 待处理 0 + 已认领 5 + 生成物枢纽 1（`contract_types.dart` 扇入 43）/
+2 条红线 0 违规 / 只读审计 230 文件指纹一致 / 死码点名 1 个（`category_browse_page.dart` 6 处）**。
 `core/host` 那条环是 koi 自己断的（`888839e` 提交说明："host 契约拆出断环"），不是我放宽口径。
 koi 有另一个会话在活跃开发，数字随时会变——引用前先重扫并写时刻（规则 44）。
 

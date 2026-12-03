@@ -26,6 +26,10 @@ GEN_SEGMENT = "/generated/"          # 生成物判据①：路径里带 generat
 GEN_MARKER = "GENERATED"             # 生成物判据②：头部标记（生成器盖章的惯例，大小写不猜）
 GEN_MARKER_LINES = 3                 # 只认头 3 行；判据取严的那一侧（理由见 is_generated）
 WIN = 8                              # 至少 8 行有效代码才算克隆
+DEAD_REF_SHOW = 5                    # 每个死码候选最多列几条点名（其余报数，取舍可见，规则 18）
+# 死码候选的"名字"：文件名（脚本/测试常按路径点它）+ 文件里定义的类/枚举/mixin/typedef
+SYMBOL_RE = re.compile(r"\b(?:class|mixin|enum|typedef|extension)\s+([A-Za-z_][A-Za-z0-9_]*)")
+TEST_NAME_RE = re.compile(r"^[ \t]*(?:test|testWidgets|group)\s*\(\s*['\"](.+?)['\"]", re.M)
 ROLLUP_LIMIT = 2                     # 板块收拢：≤2 个 dart 文件的目录并入父级（定义单点，规则 6）
 
 # ---------- 文件发现 ----------
@@ -727,6 +731,43 @@ def print_trace(tr):
     else:
         print("  会被波及的测试：0 个（只说明没有测试 import 这条链，不等于改它不会坏）")
 
+# ---------- 死码候选的"名字还活在哪里"（删之前先看这份点名清单） ----------
+# import 图说"没人引用它"，但一个文件的名字还可能活在别处：测试的字符串里、脚本按路径调它、
+# 注释与文档里。这些都不算 import，删之前必须看得见——koi 的 agent 的原话：
+# "我删一个文件前，想知道有没有测试在字符串里点它的名、哪个脚本按路径找它。"
+# 范围与反向图一致：本包的 lib/ + tool/ + bin/ + test/ + integration_test/（别的包不扫，写进 scope）。
+
+def dead_references(dead_paths, texts):
+    """{死码候选: {count, items, names}}。items 最多 DEAD_REF_SHOW 条，count 是全部。
+    kind：import（真 import 它却没进图，罕见）/ test（测试里点名，附最近那条 test 名）/ name（其余）。"""
+    out = {}
+    for rel_path in dead_paths:
+        text = texts.get(rel_path) or ""
+        # "名字" = 文件名 + 它定义的符号。文件名带 .dart，避免 "gone" 这种常见词误报。
+        names = {rel_path.rsplit("/", 1)[-1]} | set(SYMBOL_RE.findall(text))
+        pats = [re.compile(r"(?<![A-Za-z0-9_])" + re.escape(n) + r"(?![A-Za-z0-9_])") for n in sorted(names)]
+        hits = []
+        for other, otext in texts.items():
+            if other == rel_path:            # 自己提到自己不算引用（否则死码永远自证还活着）
+                continue
+            lines = otext.splitlines()
+            is_test = other.endswith("_test.dart") or "/test/" in other or "/integration_test/" in other
+            test_names = [(m.start(), m.group(1)) for m in TEST_NAME_RE.finditer(otext)] if is_test else []
+            start = 0
+            for no, line in enumerate(lines, 1):
+                if any(p.search(line) for p in pats):
+                    kind = "import" if DIRECTIVE_RE.match(line) else ("test" if is_test else "name")
+                    tn = None
+                    if is_test:
+                        before = [n for (mpos, n) in test_names if mpos <= start + len(line)]
+                        tn = before[-1] if before else None
+                    hits.append({"file": other, "line": no, "kind": kind,
+                                 "text": line.strip()[:120], "test_name": tn})
+                start += len(line) + 1
+        hits.sort(key=lambda h: (h["file"], h["line"]))
+        out[rel_path] = {"count": len(hits), "items": hits[:DEAD_REF_SHOW], "names": sorted(names)}
+    return out
+
 # ---------- 克隆检测 ----------
 
 PUNCT = re.compile(r"^[\s{}\[\]();,]+$")
@@ -913,8 +954,10 @@ def scan_package(repo, pkg, pkg_name, analyze, fileset, owner, pkg_libs):
     # （脚本/测试不在图上，但它们是依赖者——口径不一致就会给出两个不同的波及面）
     ext = set(lib_files) | set(standalone) | set(test_roots)
     search_edges = sorted({(rel(a), rel(b)) for a, ts in edges.items() for b in ts})
+    side_texts = {rel(f): f.read_text(encoding="utf-8", errors="replace")
+                  for f in standalone + test_roots}     # 读一次：补边 + 死码点名共用
     for ef in standalone + test_roots:
-        text = ef.read_text(encoding="utf-8", errors="replace")
+        text = side_texts[rel(ef)]
         for m in DIRECTIVE_RE.finditer(text):
             t = resolve_spec(ef, m.group(1), lib, pkg_name, pkg_libs)
             if t in ext and t != ef:
@@ -942,6 +985,10 @@ def scan_package(repo, pkg, pkg_name, analyze, fileset, owner, pkg_libs):
         "transitive_dead": [{"file": rel(f), "referenced_by": [rel(x) for x in imported_by[f]]}
                             for f in transitive_dead],
         "test_only": [rel(f) for f in test_only],
+        # 死码候选的点名清单：删之前先看"名字还活在哪儿"（import 图答不了这个）
+        # 三档都要：零引用孤儿 / 传递死码 / 仅测试引用（后者的点名就是"哪个测试 import 了它"）
+        "dead_references": dead_references([rel(f) for f in orphans + transitive_dead + test_only],
+                                           dict(lib_texts, **side_texts)),
         "standalone_scripts": [rel(f) for f in standalone],
         "clones_human": human, "clones_generated_count": len(generated),
         "analyzer_unused": warnings, "analyzer_error": err,
@@ -1318,6 +1365,9 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
         "orphans": [o for p in packages for o in p["orphans"]],
         "transitive_dead": [d for p in packages for d in p["transitive_dead"]],
         "test_only": [t for p in packages for t in p["test_only"]],
+        # 死码候选的点名清单（孤儿 + 传递死码）：删之前先看"名字还活在哪儿"——
+        # import 图答不了这个（字符串里点名、脚本按路径调它，都不算 import）
+        "dead_references": {k: v for p in packages for k, v in (p.get("dead_references") or {}).items()},
         "clones_human": merged_clones,
         "history": history,
         "clones_generated_count": sum(p["clones_generated_count"] for p in packages),
@@ -1567,6 +1617,13 @@ def main():
     t = f["totals"]
     print(f"dart 文件 {t['dart_files']} | main 可达 {t['reachable_from_main']} | 独立脚本 {t['standalone_scripts']}")
     print(f"孤儿(零引用) {t['orphans']} | 传递死码 {t['transitive_dead']} | 仅测试引用 {t['test_only']}")
+    _refs = {k: v for k, v in (f.get("dead_references") or {}).items() if v.get("count")}
+    if _refs:
+        print(f"  死码点名 {len(_refs)} 个（名字还活在别处，删之前先看）：")
+        for _k, _v in list(_refs.items())[:3]:
+            _first = (_v.get("items") or [{}])[0]
+            print(f'    · {_k}：{_v["count"]} 处，如 {_first.get("file")}:{_first.get("line")}'
+                  + (f'（测试「{_first["test_name"]}」）' if _first.get("test_name") else ""))
     print(f"人工克隆簇 {len(f['clones_human'])} | 生成物克隆簇 {f['clones_generated_count']}(不计)"
           f" | 生成物文件 {len(f['generated_files'])} 个（单列，仍计入上面的总数）")
     h = f["history"]

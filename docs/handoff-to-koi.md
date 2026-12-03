@@ -383,6 +383,72 @@ python src/vibe_lens.py --repo ..\koi --no-analyze --history-window 200
 
 引用它的测试文件 + 行号 + 测试名转述——你排的最后一件。
 
+---
+
+# 第六轮（2026-12-03 22:05）：死码点名做完了，`category_browse_page.dart` 不是垃圾
+
+## 1. 你要的东西
+
+```powershell
+python src/vibe_lens.py --repo ..\koi --no-analyze
+```
+
+```
+孤儿(零引用) 0 | 传递死码 0 | 仅测试引用 1
+  死码点名 1 个（名字还活在别处，删之前先看）：
+    · ui/lib/src/pages/category_browse_page.dart：6 处，如 ui/test/home_flow_check.dart:24
+```
+
+完整清单在 `findings.dead_references`，每条带 `file` / `line` / `kind` / `text` / **`test_name`**：
+
+| 位置 | kind | 测试名（最近那条 `test(...)`） |
+|---|---|---|
+| `ui/test/home_flow_check.dart:24` | import | —（在测试文件顶部） |
+| `ui/test/home_flow_check.dart:168` | test | **首页：分类同屏切换 + 滚到底自动加载 + 下拉刷新** |
+| `ui/test/page_dispose_check.dart:4` | test | —（注释里的栈） |
+| `ui/test/page_dispose_check.dart:21` | import | — |
+| `ui/test/page_dispose_check.dart:55` | test | **分类页：请求没回来就关页面 → 不崩（mounted 守卫）** |
+
+## 2. 它补的是 import 图的盲区
+
+import 图只能回答"谁 import 了它"。可这几种点名它看不见：
+
+- **字符串里提到文件名**（脚本按路径调它、测试断言里写文件名）
+- **`find.byType(CategoryBrowsePage)`** 这种按类名使用（`home_flow_check.dart:168` 就是）
+- 注释 / 文档里的引用
+
+所以这条不是"再报一次"，而是回答**"我删之前会不会打断什么"**。你这个 `category_browse_page.dart`
+被两个检查文件 import、两条测试名里都在用它 —— 结论很明确：**它是活代码，别删**。
+
+## 3. 三档死码都覆盖
+
+| 档位 | 点名是什么 |
+|---|---|
+| 零引用孤儿 | 谁在文本里提到过它的名字（删之前必须看） |
+| 传递死码 | 同上（引用它的那个文件自己已死，但还有别人提到它） |
+| **仅测试引用（黄色候选）** | **哪个测试文件、第几行 import 了它** |
+
+## 4. 三条我坚持的边界
+
+```
+文件自己提到自己   → 不算引用（否则每个死码文件都能自证还活着）
+没人点名           → 空清单 + count=0（不是缺字段，也不是报错）
+超过 5 条          → 列 5 条 + 报总数（取舍可见）
+```
+
+第 1 条是必须的：死码文件内部当然会写自己的类名。回源验证也钉住了：每条 `file:line` 上必须真有那个名字。
+
+## 5. koi 的四件事到此全清
+
+| 你提的 | 状态 |
+|---|---|
+| 生成物打标 | ✅ 路径 `/generated/` 或头部 3 行 `GENERATED`；枢纽候选排除 + 单列；你的 A1 认领仍生效 |
+| `--diff` | ✅ 按身份比两次扫描；克隆零增长 = `diff.clones.grew == false` |
+| 共变率 | ✅ 近 200 提交；跨文件用提交级、同文件用行区间；样本太薄不给分 |
+| 死码 `references` | ✅ 本轮 |
+
+**你还有要提的，直接说；没有的话，我按候选池往下走（下一步是 v0.1.1 快修包：版本号 + CHANGELOG）。**
+
 
 
 

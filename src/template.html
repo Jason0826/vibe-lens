@@ -463,15 +463,31 @@ const deadItems = [
   ...F.transitive_dead.map(d => ({file:d.file, type:"传递死码", ref:"引用它的 "+d.referenced_by.map(x=>x.split("/").pop()).join(",")+" 自己已死"})),
   ...(F.test_only||[]).map(f => ({file:f, type:"仅测试引用", ref:"只有测试文件引用它（黄色候选）"}))
 ];
+// 死码候选的"名字还活在哪里"：import 图说没人引用它，但测试串/脚本路径里可能还点它的名。
+// 删之前必须看得见——这是 koi 的 agent 提的"我删之前想知道有没有人在字符串里点名"。
+const DEADREF = F.dead_references || {};
+const refLine = f => {
+  const r = DEADREF[f]; if (!r || !r.count) return "";
+  const first = (r.items || [])[0] || {};
+  return `<span class="loc" style="color:#d8a834">名字还出现在 ${r.count} 处`
+    + (first.file ? `，如 ${first.file.split("/").slice(-2).join("/")}:${first.line}` : "")
+    + (first.test_name ? `（测试「${first.test_name}」）` : "") + `</span>`;
+};
+const refPrompt = f => {
+  const r = DEADREF[f]; if (!r || !r.count) return "没有任何地方提到它的名字（连字符串与脚本路径都没有），是干净的死码。";
+  const list = (r.items || []).map(x => `${x.file}:${x.line}${x.test_name ? `（测试「${x.test_name}」）` : ""}`).join("；");
+  return `删它之前先看这些点名（${r.count} 处，只列前 ${(r.items || []).length}）：${list}。逐条确认是不是"早就该一起删"的残留；如果某条测试其实在用它，那它就不是死码。`;
+};
 document.getElementById("deads").innerHTML = deadItems.length ? deadItems.map((d,i)=>
   `<div class="cluster" data-f="${d.file}" style="border-left:3px solid ${d.type==="仅测试引用"?"#d8a834":"#e5534b"}"><b>候选 ${String(i+1).padStart(2,"0")} · ${d.type}</b>
-   <span class="loc">${d.file}</span><span class="loc">${d.ref}</span></div>`).join("")
+   <span class="loc">${d.file}</span><span class="loc">${d.ref}</span>${refLine(d.file)}</div>`).join("")
   : "<div class='hint'>无 ✅</div>";
 document.querySelectorAll("#deads .cluster").forEach(el => el.addEventListener("click", ()=>{
   const n = cy.getElementById(el.dataset.f);
   if (!n || !n.length) return;
   cy.elements().addClass("dimmed"); n.removeClass("dimmed").addClass("focusN");
-  showInfo(`<h3>${el.dataset.f}</h3><div class="row">${STATUS_CN[n.data("status")]} · ${n.data("lines")} 行</div>${agentForNode(n.data(), null)}`);
+  showInfo(`<h3>${el.dataset.f}</h3><div class="row">${STATUS_CN[n.data("status")]} · ${n.data("lines")} 行</div>
+    <div class="row">${refPrompt(el.dataset.f)}</div>${agentForNode(n.data(), null)}`);
   cy.fit(n, 200);
 }));
 
