@@ -1,6 +1,51 @@
-# vibe-lens — 状态与工具清单
+# state.md — vibe-lens 接手须知
 
-> 本文件由项目维护；工具清单一节由生成器维护。
+> 最后核对：2026-12-03 20:46（HEAD `d8b8039`）
+> 新会话第一句：**读 docs/state.md 的接手须知，接着做「生成物打标」**
+
+## 现在到哪了
+
+产品侧（池 1 已收口）：结构鸟瞰 + 功能反查 + 语义标注 + 声明式规则 + 板块/文件双视图 +
+沙盘内反查（源码内嵌）+ 开工简报 + 按 id 可对齐的产物（schema_version / snapshot / 克隆 anchor / 环断点候选）。
+
+最近三轮都是**照 koi 开发 agent 的反馈改的**（他是真实用户，拿报告真去改代码）：
+
+| 提交 | 改了什么 |
+|---|---|
+| `ceea559` | 克隆带 anchor + 稳定 id；环给最小断点（并真的删一遍验收）；findings 加 schema_version + snapshot |
+| `77933a3` | 回执落在 `docs/handoff-to-koi.md`（不要放 `out/`，会被重扫覆盖） |
+| `d8b8039` | 重叠成员归并（滑动窗口平移不再重复报）；span 裁齐到成员行数；认领支持 `guard`；已认领的环不再推断点；环信号加 `relation` |
+
+## 下一件（按 koi 的 agent 排的价值序）
+
+1. **生成物打标** —— 判据他已给：路径含 `/generated/` 优先，否则头部 3 行有 `GENERATED` → `generated=true`；
+   生效点：hub 候选默认排除（单列一栏）+ 克隆 `all_generated` 用同一判据 + findings 给 `generated_files` 清单
+2. **`--diff previous.json`** —— 按 id 给「已解决 / 新增 / 恶化」；卡着“克隆零增长能不能当指标”
+3. **共变率** —— `co_change = 同时改两处 / 改到任一处`（近 200 提交），克隆列表按它排序
+4. **死码候选的 `references`** —— 引用它的测试文件 + 行号 + 测试名转述
+
+## 判据与命令
+
+```powershell
+python -m compileall -q src test      # 语法
+python test/self_check.py             # 67 项 / 2.5 秒
+python test/mutate_check.py           # 6 变异必须全红（活的判据看守）
+python src/vibe_lens.py --repo ..\koi --no-analyze
+```
+
+红线：任何新能力**先写断言看见红**再实现；改判据核心要跑变异；改 `src/template.html` 要无头截图双验（正常 + `#selftest`）。
+
+## 基线（带取数时刻，会漂）
+
+2026-12-03 20:33 扫 koi：**103 文件 / 0 孤儿 / 1 仅测试引用 / 6 克隆簇（13 成员）/ 16 板块标注 16-16 /
+结构标识 待处理 1 + 已认领 6 / 2 条红线 0 违规**。
+koi 有另一个会话在活跃开发，数字随时会变——引用前先重扫并写时刻（规则 44）。
+
+## 与 koi 的协作方式
+
+- 反馈在 `docs/handoff-to-koi.md`（第 1 轮 + 第 2 轮），新会话直接读它就知道对家提过什么
+- 认领/红线的理由写在 `rules/koi.json`，署名用 `koi-lead（经 koi 开发 agent 判定，小灵代写）`
+- **改 koi 代码前先看它能不能编译**（另一边会话常在改，`gates` pre-commit 会拦住）
 
 <!-- BEGIN: tools (generated) sha256=563001c417a4b1ec2b3e75b8a617e240e5d890d68bb72385717a85f7eb547dee -->
 ## 工具清单（自动生成）
