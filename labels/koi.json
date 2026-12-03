@@ -57,30 +57,30 @@
    "at": "2026-11-28 23:32"
   },
   "ui/lib/src/playback/hook": {
-   "text": "播放钩子：片头片尾/倍速记忆这类播放前后处理",
-   "by": "agent:小灵",
-   "at": "2026-12-03 15:01"
+   "text": "播放钩子：播放前后的可插拔处理——HookContext/HookDecision 契约、HookPlan 编排，现有跳片头（skip_intro）一个实现",
+   "by": "agent:小灵（读实现后重写）",
+   "at": "2026-12-03 15:36"
   },
   "ui/lib/src/core/drive": {
-   "text": "网盘驱动：夸克这类直连取流与转存的实现",
-   "by": "agent:小灵",
-   "at": "2026-12-03 15:01"
+   "text": "网盘驱动：夸克直连取流与转存（QuarkSaveMode/DriveSavedFile）、网盘凭据 cookie 的存取",
+   "by": "agent:小灵（读实现后重写）",
+   "at": "2026-12-03 15:36"
   },
   "ui/lib/src/widgets": {
-   "text": "可复用的小控件（卡片/占位/角标），页面与板块共用",
-   "by": "agent:小灵",
-   "at": "2026-12-03 15:01"
+   "text": "可复用小区块：媒体瓦片、海报图、集数选择区、取数预算展示（页面共用）",
+   "by": "agent:小灵（读实现后重写）",
+   "at": "2026-12-03 15:36"
   },
   "ui/lib/src/runtimes/rule": {
-   "text": "声明式 rule 源的运行时：规则生成、端口、适配与源包存储",
-   "by": "agent:小灵",
-   "at": "2026-12-03 15:01"
+   "text": "声明式 rule 运行时：HTML 选择器抽取、媒体探测、规则生成、线路播放计划；内核只经 rule_ports 进来，源包存 rule_source_store",
+   "by": "agent:小灵（读实现后重写）",
+   "at": "2026-12-03 15:36"
   },
   "ui/lib/src/playback/backend": {
-   "text": "播放后端实现：mpv 内嵌 / 外部播放器 / 后端选择与降级",
-   "by": "agent:小灵",
-   "at": "2026-12-03 15:01"
+   "text": "播放后端：接口（PlayRequest/PlayerBackend）+ 实现（mpv 内嵌 / 系统播放器 / URL 打开）+ 注册表与地址解析",
+   "by": "agent:小灵（读实现后重写）",
+   "at": "2026-12-03 15:36"
   }
  },
- "updated": "2026-12-03 15:01"
+ "updated": "2026-12-03 15:36"
 }
