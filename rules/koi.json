@@ -25,6 +25,39 @@
    "at": "2026-12-03 15:01"
   }
  ],
- "acks": [],
- "updated": "2026-12-03 15:01"
+ "acks": [
+  {
+   "id": "A1",
+   "kind": "hub",
+   "why": "生成的契约层：全仓共用的数据形状，扇入大是设计如此（生成物，别手改）",
+   "by": "agent:小灵",
+   "at": "2026-12-03 16:43",
+   "file": "ui/lib/contract/generated/contract_types.dart"
+  },
+  {
+   "id": "A2",
+   "kind": "hub",
+   "why": "应用控制器：页面与 UI 都通过它拿状态与动作，中枢角色是设计如此",
+   "by": "agent:小灵",
+   "at": "2026-12-03 16:43",
+   "file": "ui/lib/src/app_controller.dart"
+  },
+  {
+   "id": "A3",
+   "kind": "hub",
+   "why": "间距/尺寸常量表：主题层共用，被多文件引用正常",
+   "by": "agent:小灵",
+   "at": "2026-12-03 16:43",
+   "file": "ui/lib/src/theme/koi_spacing.dart"
+  },
+  {
+   "id": "A4",
+   "kind": "hub",
+   "why": "跨端客户端入口：页面通过它跟引擎说话，扇入随页面数增长属正常",
+   "by": "agent:小灵",
+   "at": "2026-12-03 16:43",
+   "file": "ui/lib/src/client/koi_client.dart"
+  }
+ ],
+ "updated": "2026-12-03 16:43"
 }
