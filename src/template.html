@@ -261,8 +261,16 @@ function kickoffBrief(){
   const R2 = F.rules || {exists: false};
   const SG = F.signals || [];
   const openS = SG.filter(s => !s.acked), ackS = SG.filter(s => s.acked);
-  const sigDesc = s => s.kind === "hub" ? `枢纽：${s.file}（被 ${s.fan_in} 个文件直接引用）`
-    : s.kind === "cycle-module" ? `板块环：${s.pair.join(" <-> ")}` : `文件环：${s.pair.join(" <-> ")}`;
+  const cutLine = s => {
+    const cs = s.cut_candidates || [];
+    if (!cs.length) return "";
+    const best = cs.slice().sort((a, b) => a.edges_removed - b.edges_removed)[0];
+    const first = (best.edges || [])[0];
+    return ` → 断点：${best.direction}（${best.edges_removed} 条）` +
+      (first && first.line ? `，如 ${first.file.split("/").pop()}:${first.line} ${first.import}` : "");
+  };
+  const sigDesc = s => (s.kind === "hub" ? `枢纽：${s.file}（被 ${s.fan_in} 个文件直接引用）`
+    : s.kind === "cycle-module" ? `板块环：${s.pair.join(" <-> ")}` : `文件环：${s.pair.join(" <-> ")}`) + cutLine(s);
   if ((R2.deny_declared || 0) > 0) {
     L.push(`架构规则（${R2.deny_declared} 条红线）：` + (R2.violations_count
       ? `${R2.violations_count} 处违规、涉及 ${R2.files_in_violation} 个文件——这是"声明过的方向"被踩了，动手前先看：`

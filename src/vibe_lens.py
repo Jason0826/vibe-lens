@@ -12,7 +12,7 @@ vibe-lens — vibe coder 的代码体检仪：死代码候选 + 克隆簇 + 全�
 
 v0.1 支持 Dart/Flutter 包（pubspec.yaml + lib/）；Java/TS 在路上（ROADMAP）。
 """
-import argparse, fnmatch, hashlib, json, os, re, subprocess, sys, datetime
+import argparse, fnmatch, hashlib, itertools, json, os, re, subprocess, sys, datetime
 from pathlib import Path
 from collections import defaultdict, deque
 
@@ -103,6 +103,7 @@ def set_labels(path: Path, repo: Path, items, by: str):
 RULES_DIR = Path(__file__).resolve().parent.parent / "rules"
 HUB_FANIN = 10           # lib 内被 ≥ 这么多文件直接 import 算"枢纽"：要么认领，要么拆
 RULES_VERSION = 1
+SCHEMA_VERSION = 1        # findings.json 的形状版本：agent 要按 id 对齐两次扫描，先得知道形状变没变
 # 沙盘里内嵌一份可搜的源码：输入关键词当场反查，不用回命令行（"看得见"是产品的一半）。
 # 总量超上限就不内嵌，界面降级成只搜路径——降级要如实写在页面上，不许静默少一块能力。
 SEARCH_EMBED_LIMIT = 8 * 1024 * 1024
@@ -436,6 +437,28 @@ def assign_modules(lib_files, rel):
         del files_of[d]
     return {x: d for d, fs in files_of.items() for x in fs}, merged
 
+def _mutual(edges, members):
+    """这些节点在给定边集里还两两互达吗（用来判断"删掉这条边，环还在不在"）。"""
+    adj = defaultdict(set)
+    for a, b in edges:
+        if a in members and b in members:
+            adj[a].add(b)
+
+    def reach(s, t):
+        seen, stack = set(), [s]
+        while stack:
+            n = stack.pop()
+            if n == t:
+                return True
+            for m in adj[n]:
+                if m not in seen:
+                    seen.add(m)
+                    stack.append(m)
+        return False
+
+    return all(reach(x, y) for x in members for y in members if x != y)
+
+
 def find_sccs(edges):
     """import 环：Kosaraju 强连通分量，>1 才是环。键原样返回（这里是仓内相对路径）。
     在**全仓**的边上算：跨包的环（包 A 的板块 ↔ 包 B 的板块）也算得出来。
@@ -643,8 +666,11 @@ def norm_lines(text):
 
 def find_clones(files, rel):
     table = defaultdict(list)   # hash -> [(file, norm_idx, first_orig, last_orig, window_texts)]
+    raws = {}                   # 原文行缓存：anchor 要用原文（归一化过的文本不能给人 grep）
     for f in files:
-        lines = norm_lines(f.read_text(encoding="utf-8", errors="replace"))
+        text = f.read_text(encoding="utf-8", errors="replace")
+        raws[f] = text.splitlines()
+        lines = norm_lines(text)
         for i in range(0, max(0, len(lines) - WIN + 1)):
             window = lines[i:i+WIN]
             h = hashlib.md5("\n".join(t for _, t in window).encode()).hexdigest()[:12]
@@ -678,10 +704,20 @@ def find_clones(files, rel):
             clusters.append(list(entries))
     result = []
     for c in clusters:
-        members = [{"file": rel(f), "start": a, "end": b, "lines": b - a + 1, "sample": w[:3]}
-                   for f, a, b, w in c]
+        members = []
+        for f, a, b, w in c:
+            raw = raws.get(f) or []
+            # anchor = 这段的第一行原文：给人/给 agent 一个能直接 grep 的锚点，
+            # 否则只有区间号，得肉眼翻文件找（koi 的 agent 反馈过这一条）
+            anchor = raw[a - 1].strip()[:72] if 0 < a <= len(raw) else ""
+            members.append({"file": rel(f), "start": a, "end": b, "lines": b - a + 1,
+                            "anchor": anchor, "sample": w[:3]})
         files_in = {m["file"] for m in members}
+        # 稳定 id：按**重复的内容**取哈希，行号上下挪动 id 不变（提交信息里能写"消掉 clone-xxxx"）
+        biggest = max(c, key=lambda e: e[2] - e[1] + 1)
+        cid = "clone-" + hashlib.md5("\n".join(biggest[3]).encode()).hexdigest()[:12]
         result.append({
+            "id": cid,
             "span": max(m["lines"] for m in members),
             "cross_file": len(files_in) > 1,
             "all_generated": all(GEN_SEGMENT in "/" + f for f in files_in),
@@ -823,6 +859,23 @@ def scan_package(repo, pkg, pkg_name, analyze, fileset, owner, pkg_libs):
 
 # ---------- 主入口 ----------
 
+def git_head(repo: Path):
+    """尽力读 HEAD 的 sha（只读，不改仓；非 git 仓返回 None）。
+    只为了给快照一个身份：两次扫描能不能比，先得知道是不是同一棵树。"""
+    head = repo / ".git" / "HEAD"
+    try:
+        txt = head.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if txt.startswith("ref:"):
+        ref = repo / ".git" / txt[4:].strip()
+        try:
+            return ref.read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+    return txt if len(txt) == 40 else None
+
+
 def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rules_path: Path = None):
     repo = repo.resolve()
     out_dir = Path(out_dir).resolve()
@@ -851,6 +904,11 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
                             for p, n in pkg_defs) if r]
     merged_clones = sorted([c for p in packages for c in p["clones_human"]], key=lambda c: -c["span"])
     findings = {
+        "schema_version": SCHEMA_VERSION,
+        "snapshot": {
+            "scanned_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+            "repo_head": git_head(repo),
+        },
         "repo": str(repo), "packages": [p["name"] for p in packages],
         "totals": {k: sum(p["totals"][k] for p in packages)
                    for k in ("dart_files", "reachable_from_main", "orphans",
@@ -909,6 +967,73 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
         rules_path, repo.name)
     findings["rules"] = rules_out
     findings["signals"] = signals
+
+    # ---- 断点候选：环的价值全在"断哪条边" ----
+    # koi 的 agent 反馈："ui ↔ pages 那个环，我 grep 了三次才定位到唯一的反向边。
+    # 只报'你有个环'，等于把工作退回给我。" 所以这里逐条试删，只留"删完环就断"的那几条。
+    file_ctx = {}
+    for p, name in pkg_defs:
+        lib = p / "lib"
+        if not lib.is_dir():
+            continue
+        for f in dart_files(lib):
+            file_ctx[rel(f)] = (f, lib, name)
+
+    def import_site(src_rel, dst_rel):
+        ctx = file_ctx.get(src_rel)
+        if not ctx:
+            return None
+        src_abs, lib, name = ctx
+        try:
+            text = src_abs.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        for m in DIRECTIVE_RE.finditer(text):
+            t = resolve_spec(src_abs, m.group(1), lib, name, pkg_libs)
+            if t is not None and rel(t) == dst_rel:
+                return {"file": src_rel, "line": text.count("\n", 0, m.start()) + 1,
+                        "import": m.group(1).strip()}
+        return None
+
+    mod_edges = defaultdict(list)
+    for e in all_edges:
+        ma, mb = global_owner.get(e["source"]), global_owner.get(e["target"])
+        if ma and mb and ma != mb:
+            mod_edges[(ma, mb)].append((e["source"], e["target"]))
+    for s in signals:
+        if s["kind"] == "cycle-module":
+            members = list(s["pair"])
+            cands = []
+            # 断点按"方向"给：模块之间的环，断一条文件 import 往往没用（同一个方向常有多条），
+            # 所以候选 = 断掉 a→b 这一整条方向，并列出需要动的那几行。
+            for a, b in itertools.permutations(members, 2):
+                lst = mod_edges.get((a, b), [])
+                if not lst:
+                    continue
+                rest = [k for k in mod_edges
+                        if k != (a, b) and k[0] in members and k[1] in members]
+                if _mutual(rest, set(members)):
+                    continue          # 断掉这个方向环还在 → 不是断点
+                sites = []
+                for src, dst in lst:
+                    site = import_site(src, dst) or {"file": src, "line": 0, "import": ""}
+                    sites.append(dict(site, to=dst))
+                cands.append({"direction": f"{a} -> {b}", "edges_removed": len(sites),
+                              "edges": sites,
+                              "note": f"断掉这一整条方向（{len(sites)} 条 import），{a} ↔ {b} 变单向"})
+            s["cut_candidates"] = cands
+        elif s["kind"] == "cycle-file":
+            members = set(s["pair"])
+            inner = [(e["source"], e["target"]) for e in all_edges
+                     if e["source"] in members and e["target"] in members]
+            cands = []
+            for edge in inner:
+                if _mutual([x for x in inner if x != edge], members):
+                    continue
+                site = import_site(*edge) or {"file": edge[0], "line": 0, "import": ""}
+                cands.append({"direction": f"{edge[0]} -> {edge[1]}", "edges_removed": 1,
+                              "edges": [dict(site, to=edge[1])], "note": "断这条，环变单向"})
+            s["cut_candidates"] = cands[:6]
     # 沙盘反查要用的源码索引：给界面用，不进 findings.json 的明细（那里只记规模与是否内嵌）
     search = build_search_index({k: v for p in packages for k, v in p["lib_texts"].items()},
                                 [e for p in packages for e in p["search_edges"]],

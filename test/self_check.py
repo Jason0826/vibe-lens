@@ -61,6 +61,22 @@ for c in cross:
             print(f"      行号错位: {m['file']}:{m['start']} 期望「{m['sample'][0]}」实际「{got}」")
 check(f"克隆行号全部可回源验证（{checked} 处）", line_truth and checked > 0)
 
+# ---- 克隆要能直接照着做：每处带 anchor（首行原文）+ 稳定 id ----
+# 2026-12-03 koi 的 agent 反馈："只给区间、没有可 grep 的锚点，我最后靠肉眼翻文件找到的。"
+anchor_ok, anchor_n = True, 0
+for c in cross:
+    if not c.get("id", "").startswith("clone-"):
+        anchor_ok = False; print(f"      克隆缺稳定 id: {c.get('id')!r}")
+    for m in c["members"]:
+        anchor_n += 1
+        want = FIXTURE.joinpath(m["file"]).read_text(encoding="utf-8").splitlines()[m["start"] - 1].strip()
+        if m.get("anchor") != want[:72]:
+            anchor_ok = False
+            print(f"      anchor 不对: {m['file']}:{m['start']} 期望「{want[:40]}」实际「{m.get('anchor')}」")
+        if m["lines"] != m["end"] - m["start"] + 1:
+            anchor_ok = False; print(f"      lines 与区间不符: {m['file']} {m['start']}-{m['end']}")
+check(f"每处克隆都带 anchor（首行原文）且行数等于区间（{anchor_n} 处）", anchor_ok and anchor_n > 0)
+
 check("出厂语法门（产品沙盘 JS 可编译）", f.get("_gate") == [], str(f.get("_gate")))
 
 # ---- 死码分类：只被测试引用的文件必须是"黄色候选"，不许当成零引用孤儿 ----
@@ -303,6 +319,39 @@ if hasattr(vibe_lens, "evaluate_rules"):
           sorted(s["kind"] for s in f_r["signals"]) == ["cycle-file", "cycle-file", "cycle-module", "hub"]
           and all(s["acked"] for s in f_r["signals"]) and f_r["rules"]["signals_open"] == 0,
           str([(s["kind"], s.get("pair") or s.get("file"), s["acked"]) for s in f_r["signals"]]))
+
+    # ---- 断点候选：环的价值全在"断哪条边"（koi 的 agent 反馈：grep 三次才找到反向边）----
+    cyc_sig = [s for s in f_r["signals"] if s["kind"].startswith("cycle-")]
+    check("每个环都给出「断哪条边」的候选（不是只报有个环）",
+          bool(cyc_sig) and all(s.get("cut_candidates") for s in cyc_sig),
+          str([(s["kind"], s.get("cut_candidates")) for s in cyc_sig]))
+    all_sites = [c for s in cyc_sig for c in s["cut_candidates"] for c in c["edges"]]
+    check("断点候选带 file:line 与 import 文本（能直接照着删）",
+          bool(all_sites) and all(c.get("line", 0) > 0 and c.get("import") for c in all_sites),
+          str([[c.get("file"), c.get("line"), c.get("import")] for c in all_sites]))
+    # 候选必须真的能断环：照着它给的 file:line 全删掉，重扫后这个环应当消失。
+    import shutil
+    mod_cyc = next((s for s in cyc_sig if s["kind"] == "cycle-module"), None)
+    cc = (mod_cyc or {}).get("cut_candidates") or []
+    if cc:
+        cand = min(cc, key=lambda c: c["edges_removed"])      # 取最小的一刀
+        tmp = Path(tempfile.mkdtemp()) / "cut"
+        shutil.copytree(rrepo, tmp)
+        byfile = {}
+        for e in cand["edges"]:
+            byfile.setdefault(e["file"], set()).add(e["line"])
+        for frel, lns in byfile.items():
+            p = tmp / frel
+            segs = p.read_text(encoding="utf-8").splitlines(keepends=True)
+            p.write_text("".join(l for i, l in enumerate(segs, 1) if i not in lns), encoding="utf-8")
+        f_cut = vibe_lens.scan(tmp, Path(tempfile.mkdtemp()) / "out", analyze=False,
+                               labels_path=Path(tempfile.mkdtemp()) / "l.json",
+                               rules_path=Path(tempfile.mkdtemp()) / "r.json")
+        gone = [c for c in f_cut["structure"]["cycles_module"] if sorted(c) == sorted(mod_cyc["pair"])]
+        check(f"照候选断点（{cand['direction']}，{cand['edges_removed']} 条）删完，那个环真的没了",
+              gone == [], f"断完仍有环: {gone}")
+    else:
+        check("照候选断点删掉后环消失（夹具里没有可用候选）", False, str(mod_cyc))
     check("空洞认领被点名（认领的枢纽不存在）",
           [a["id"] for a in f_r["rules"]["orphan_acks"]] == ["A2"], str(f_r["rules"]["orphan_acks"]))
 
