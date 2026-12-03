@@ -246,8 +246,18 @@ function kickoffBrief(){
   const L = [];
   L.push(`【项目开工简报 · ${name}】由 vibe-lens 静态体检生成（import 图可达性 + ≥8 行逐字克隆检测）。候选制：只指认现场，判定权在你；动每一处前先确认，反射/动态入口要人工排除。`);
   L.push(`规模：${t.dart_files} 个 dart 文件，入口可达 ${t.reachable_from_main}` + (t.test_only ? `，仅测试引用 ${t.test_only}` : "") + "。");
+  const coTxt = c => {
+    const cc = c.co_change || {};
+    if (cc.rate == null) return "（共变率无样本）";
+    const pct = Math.round(cc.rate * 100);
+    const tone = pct >= 50 ? "#f87171" : "#94a3b8";
+    return `（<span style="color:${tone}">共变 ${pct}%</span>：${cc.commits_together}/${cc.commits_touching} 次一起改）`;
+  };
   if (F.clones_human.length) {
-    L.push(`克隆现场 ${F.clones_human.length} 处——动这些文件前先抽象成公共件，别抄出第三份：`);
+    // 建议跟着证据走：一起改 = 真重复该抽；从没一起改 = 早就各走各的，别硬抽
+    const judged = F.clones_human.map(c => (c.co_change || {}).rate).filter(r => r != null);
+    const hotN = judged.filter(r => r >= 0.5).length, coldN = judged.filter(r => r < 0.5).length;
+    L.push(`克隆现场 ${F.clones_human.length} 处（一起改的真重复 ${hotN} 处 / 最近没一起改过 ${coldN} 处 / 判不了 ${F.clones_human.length - judged.length} 处）：`);
     F.clones_human.slice(0, 8).forEach((c, i) => {
       // 同一文件里可能有好几段重复。以前这里把首尾压成一个区间，于是"13 行重复"后面跟着
       // "home_page.dart:323–372"（50 行）——读者会以为重复了 50 行。改成逐段列出，并说清几段。
@@ -257,9 +267,13 @@ function kickoffBrief(){
         const shown = segs.slice(0, 3).join("、");
         return `${k}:${shown}${segs.length > 3 ? ` …（共 ${segs.length} 段）` : (segs.length > 1 ? `（${segs.length} 段）` : "")}`;
       });
-      L.push(`  ${i + 1}. ${c.span} 行逐字相同：` + parts.join(" 与 "));
+      L.push(`  ${i + 1}. ${c.span} 行逐字相同${coTxt(c)}：` + parts.join(" 与 "));
     });
     if (F.clones_human.length > 8) L.push(`  （另有 ${F.clones_human.length - 8} 处未列）`);
+    const hh = F.history || {};
+    L.push(hh.available
+      ? `  共变率按近 ${hh.commits_scanned} 个提交算（一起改 ≥50% = 真重复该抽；只有一边动 = 早就各走各的，该把这个簇撤掉）。`
+      : `  共变率：${hh.reason || "算不了"}。`);
   } else {
     L.push("克隆现场：无。");
   }
@@ -416,9 +430,17 @@ document.getElementById("clusters").innerHTML = F.clones_human.map((c,i)=>{
     byFile[k][0] = Math.min(byFile[k][0], m.start); byFile[k][1] = Math.max(byFile[k][1], m.end); });
   const lines = Object.entries(byFile).map(([k,[a,b]]) => `${k.split("/").slice(-2).join("/")}:${a}–${b}`).join("　");
   const ranges = Object.entries(byFile).map(([k,[a,b]]) => `${k}:${a}–${b}`).join("、");
-  const prompt = `项目里 ${Object.keys(byFile).join(" 与 ")} 存在 ${c.span} 行逐字相同的代码。请把这段重复逻辑抽成一个公共函数（放在双方都合理的板块里），所有调用方改为调用它，行为保持完全不变；改完跑一遍现有测试确认没变坏。`;
+  const cc = c.co_change || {};
+  const rate = cc.rate;
+  // 问题单不能一边报"共变 0%"一边劝人抽公共件——建议跟着证据走（koi 的判断：一起改才是真重复）
+  const verdict = rate == null ? `共变率判不了：${cc.reason || "没有历史"}` :
+    rate >= 0.5 ? `最近改到它的 ${cc.commits_touching} 个提交里，有 ${cc.commits_together} 次是两处一起改（共变 ${Math.round(rate*100)}%）——这是真重复，该抽` :
+    `最近改到它的 ${cc.commits_touching} 个提交里，一次都没两处一起改过（共变 ${Math.round(rate*100)}%）——它俩早就各走各的，"长得像"不等于重复，别硬抽`;
+  const prompt = `项目里 ${Object.keys(byFile).join(" 与 ")} 存在 ${c.span} 行逐字相同的代码。${verdict}。请判断该怎么处理：该合的抽成双方都合理的公共函数；该独立的保持分开、说明理由。改完跑一遍现有测试确认没变坏。`;
+  const coBadge = rate == null ? `<span class="loc" style="color:var(--dim)">共变率判不了</span>`
+    : `<span class="loc" style="color:${rate >= 0.5 ? "#f87171" : "#94a3b8"}">共变 ${Math.round(rate*100)}%（${cc.commits_together}/${cc.commits_touching} 次一起改）</span>`;
   return `<div class="cluster" data-k="${Object.keys(byFile).join("|")}" data-ranges="${ranges}" data-prompt="${prompt}"><b>威胁 ${String(i+1).padStart(2,"0")} · ${c.span} 行克隆 · ${c.cross_file?"跨文件":"同文件"}</b>
-    <span class="loc">${lines}</span></div>`; }).join("");
+    <span class="loc">${lines}</span>${coBadge}</div>`; }).join("");
 document.querySelectorAll(".cluster").forEach(el => el.addEventListener("click", ()=>{
   const files = el.dataset.k.split("|");
   const sel = cy.nodes().filter(n => files.includes(n.id()) && !n.data("mod"));

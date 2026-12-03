@@ -1125,6 +1125,79 @@ def print_diff(dif):
     print(f'  红线违规 已解决 {len(vi["resolved"])} / 新增 {len(vi["new"])} / 未变 {vi["kept"]}')
     print(f'  合计    改善 {dif["totals"]["improved"]} 处 / 恶化 {dif["totals"]["worsened"]} 处')
 
+# ---------- 共变率：这段重复是"活代码"还是"早就各走各的" ----------
+# koi 的判断（2026-12-03）：克隆的价值不在"看起来一样"，而在**改的时候是不是一起改**。
+#   co_change = 同时改两处 / 改到任一处（近 window 个提交）
+# 两处总是一起改 → 真重复（该抽成一处）；只有一边动 → 早就独立了（该拆簇，别再当重复报）。
+# 只读 git log；不是 git 仓就说不可用，不猜（规则 11 / 20）。
+
+HISTORY_WINDOW = 200      # 默认看最近多少个提交（定义单点）
+
+def history_unavailable_reason(repo):
+    """共变率为什么算不了（算得了返回 None）。
+    必须要求"目标本身就是 git 仓根"：git 会沿目录往上找仓，扫一个子目录时会拿到**外层仓库**
+    的历史——路径还对不上，算出来的共变率是张冠李戴。宁可说算不了（规则 11 / 45）。"""
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "rev-parse", "--show-toplevel"],
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=30)
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as e:
+        return f"git 不可用（{type(e).__name__}）——共变率算不了"
+    if r.returncode != 0:
+        return "不是 git 仓——共变率算不了，不猜"
+    top = Path((r.stdout or "").strip())
+    try:
+        same = top.resolve() == Path(repo).resolve()
+    except OSError:
+        same = False
+    if not same:
+        return (f"目标不是 git 仓根（它在 {top.name} 这个仓里面）——"
+                f"拿外层仓的历史算它会张冠李戴，所以不猜")
+    return None
+
+def git_touch_log(repo, window):
+    """近 window 个提交里，每个提交改了哪些文件（仓内相对路径）。
+    非 git 仓 / 没有 git / 没有提交 → None（"算不了"和"算出来是 0"是两件事）。"""
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "log", f"-n{int(window)}", "--no-renames",
+                            "--name-only", "--pretty=format:@@%H"],
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=120)
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
+        return None
+    if r.returncode != 0:
+        return None
+    commits, cur = [], None
+    for line in (r.stdout or "").splitlines():
+        line = line.strip()
+        if line.startswith("@@"):
+            cur = {"sha": line[2:], "files": []}
+            commits.append(cur)
+        elif line and cur is not None:
+            cur["files"].append(line)
+    return commits
+
+def co_change(clones, commits, window):
+    """就地写 clone['co_change']，并按"该修的先后"重排：一起改的在前，无样本在最后。
+    0 次样本 → rate=None（无样本），不给 0 分——"没碰过"不等于"各自演进"（规则 20）。
+    **同文件内的重复判不了**：文件级的共变只看得见"改了这个文件"，两段在同一文件里时
+    一次提交会同时算到两段头上，那是个假信号。所以跨不到两个文件的簇一律 rate=None，
+    说清"判不了"，不冒充"各自演进"（这条是拿 koi 实测发现的：6 簇里 5 簇是同文件）。"""
+    for c in clones:
+        members = {m["file"] for m in c["members"]}
+        if len(members) < 2:
+            c["co_change"] = {"window": window, "commits_touching": None, "commits_together": None,
+                              "rate": None,
+                              "reason": "同一文件内的重复：文件级共变看不出两段是不是一起改，判不了"}
+            continue
+        touched = [s for s in commits if members & set(s["files"])]
+        together = [s for s in touched if len(members & set(s["files"])) >= 2]
+        c["co_change"] = {"window": window, "commits_touching": len(touched),
+                          "commits_together": len(together),
+                          "rate": (len(together) / len(touched)) if touched else None}
+    return sorted(clones, key=lambda c: (-(c["co_change"]["rate"]
+                                           if c["co_change"]["rate"] is not None else -1), -c["span"]))
+
 # ---------- 主入口 ----------
 
 def git_head(repo: Path):
@@ -1145,7 +1218,7 @@ def git_head(repo: Path):
 
 
 def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rules_path: Path = None,
-         diff_path: Path = None):
+         diff_path: Path = None, history_window: int = 200):
     repo = repo.resolve()
     out_dir = Path(out_dir).resolve()
     labels_path = Path(labels_path).resolve() if labels_path else default_labels_path(repo)
@@ -1176,6 +1249,22 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     packages = [r for r in (scan_package(repo, p, n, analyze, fileset, global_owner, pkg_libs)
                             for p, n in pkg_defs) if r]
     merged_clones = sorted([c for p in packages for c in p["clones_human"]], key=lambda c: -c["span"])
+    # 共变率：只读 git log。不可用就说不可用——"算不了"不许印成"没问题"（规则 20）。
+    why = history_unavailable_reason(repo) if history_window else "--no-history（显式关掉了）"
+    commits = git_touch_log(repo, history_window) if (history_window and why is None) else None
+    if commits is None and why is None:
+        why = "git 没有返回任何提交（空仓 / 只读受限）——共变率算不了"
+    history = {"available": commits is not None, "window": history_window,
+               "commits_scanned": len(commits) if commits is not None else 0,
+               "head": (commits[0]["sha"] if commits else None),
+               "reason": None if commits is not None else why}
+    if commits:
+        merged_clones = co_change(merged_clones, commits, history_window)
+    else:
+        for c in merged_clones:
+            c["co_change"] = {"window": history_window, "commits_touching": None,
+                              "commits_together": None, "rate": None,
+                              "reason": "历史不可用，这段重复是活是死判不了"}
     findings = {
         "schema_version": SCHEMA_VERSION,
         "snapshot": {
@@ -1193,6 +1282,7 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
         "transitive_dead": [d for p in packages for d in p["transitive_dead"]],
         "test_only": [t for p in packages for t in p["test_only"]],
         "clones_human": merged_clones,
+        "history": history,
         "clones_generated_count": sum(p["clones_generated_count"] for p in packages),
         # 生成物清单（koi 的 agent 要的）：打标不是过滤，文件都还在，这份清单只是让
         # "为什么这条没进枢纽候选"有据可查——不然读者会以为漏了。
@@ -1382,6 +1472,8 @@ def main():
                     help="反查结果按 JSON 打到标准输出（给机器读，含完整名单）")
     ap.add_argument("--diff", default=None, metavar="旧findings.json",
                     help="和上一次的 findings.json 比：按身份给「已解决 / 新增 / 恶化」（不写目标仓）")
+    ap.add_argument("--history-window", type=int, default=HISTORY_WINDOW, metavar="N",
+                    help=f"共变率看最近多少个提交（默认 {HISTORY_WINDOW}；0 = 不算）")
     args = ap.parse_args()
 
     repo = Path(args.repo)
@@ -1429,7 +1521,8 @@ def main():
         print(f"规则已写入 {rules_path}（{len(data['deny'])} 条红线 / {len(data['acks'])} 条认领）")
     try:
         f = scan(repo, out_dir, analyze=not args.no_analyze, labels_path=labels_path,
-                 rules_path=rules_path, diff_path=Path(args.diff) if args.diff else None)
+                 rules_path=rules_path, diff_path=Path(args.diff) if args.diff else None,
+                 history_window=args.history_window)
     except ValueError as e:
         # 坏规则文件 / 坏 JSON / 规则库属于别的仓 / 旧产物口径不符：都给一句人话，不甩 traceback
         sys.exit(str(e))
@@ -1439,6 +1532,22 @@ def main():
     print(f"孤儿(零引用) {t['orphans']} | 传递死码 {t['transitive_dead']} | 仅测试引用 {t['test_only']}")
     print(f"人工克隆簇 {len(f['clones_human'])} | 生成物克隆簇 {f['clones_generated_count']}(不计)"
           f" | 生成物文件 {len(f['generated_files'])} 个（单列，仍计入上面的总数）")
+    h = f["history"]
+    if h["available"]:
+        rates = [(c["co_change"] or {}).get("rate") for c in f["clones_human"]]
+        judged = [r for r in rates if r is not None]
+        hot = sum(1 for r in judged if r >= 0.5)
+        none = len(rates) - len(judged)
+        print(f"共变率 近 {h['commits_scanned']} 个提交：一起改 {hot} 簇 / 各自演进 {len(judged) - hot} 簇"
+              + (f" / 无样本 {none} 簇" if none else ""))
+        for c in f["clones_human"][:3]:
+            cc = c["co_change"] or {}
+            if cc.get("rate") is None:
+                continue
+            print(f'    · 共变 {round(cc["rate"] * 100)}%（{cc["commits_together"]}/{cc["commits_touching"]} 次一起改）'
+                  f' · {c["span"]} 行 × {len(c["members"])} 处')
+    else:
+        print(f"共变率：{h['reason']}")
     lb = f["labels"]
     print(f"板块职责标注 {lb['labeled']}/{lb['total']}"
           + (f"，陈旧标注 {len(lb['orphan_labels'])} 条（板块已不存在）" if lb["orphan_labels"] else "")

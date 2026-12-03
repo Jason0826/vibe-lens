@@ -9,6 +9,7 @@ vibe-lens 自检（quick-test）：对已知夹具跑扫描器，逐项断言期
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -400,6 +401,91 @@ check("不同仓的产物不许比（数字没有共同口径）",
 check("坏的旧产物必须抛错，不当成『没有可比对象』",
       _bad_prev("{这不是 json", "bad"))
 shutil.rmtree(_droot.parent, ignore_errors=True)
+
+# ---- 共变率：这段重复是"活代码"还是"早就各走各的" ----
+# koi 的判断：克隆的价值不在"看起来一样"，而在"改的时候是不是一起改"。
+# co_change = 同时改两处 / 改到任一处（近 N 个提交）。两处总是一起改 = 真重复；
+# 只有一边动 = 早就独立了。0 次样本必须说"无样本"，不能给 0 分（规则 20）。
+def _git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
+                          text=True, encoding="utf-8", errors="replace")
+
+def _commit(repo, msg):
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", msg)
+
+BODY_E = "".join(f"String ea{i}() => 'EA_{i}';\n" for i in range(1, 9))
+BODY_F = "".join(f"String fb{i}() => 'FB_{i}';\n" for i in range(1, 9))
+_hroot = Path(tempfile.mkdtemp()) / "histfix"
+_mkrepo(_hroot, "histfix", {
+    "lib/main.dart": "void main() {}\n",
+    "lib/pair_a.dart": BODY_E,
+    "lib/pair_b.dart": BODY_E,
+})
+_git(_hroot, "init", "-q")
+_commit(_hroot, "c1: 两处重复一起进来")
+(_hroot / "lib" / "pair_a.dart").write_text(BODY_E + "String ea9() => 'EA_9';\n", encoding="utf-8")
+_commit(_hroot, "c2: 只改 a")
+(_hroot / "lib" / "pair_a.dart").write_text(
+    BODY_E + "String ea9() => 'EA_9';\nString ea10() => 'EA_10';\n", encoding="utf-8")
+(_hroot / "lib" / "pair_b.dart").write_text(BODY_E + "String eb9() => 'EB_9';\n", encoding="utf-8")
+_commit(_hroot, "c3: a 和 b 一起改")
+(_hroot / "lib" / "pair_b.dart").write_text(
+    BODY_E + "String eb9() => 'EB_9';\nString eb10() => 'EB_10';\n", encoding="utf-8")
+_commit(_hroot, "c4: 只改 b（a/b 已经各走各的）")
+(_hroot / "lib" / "pair_c.dart").write_text(BODY_F, encoding="utf-8")
+_commit(_hroot, "c5: 先加 c")
+(_hroot / "lib" / "pair_d.dart").write_text(BODY_F, encoding="utf-8")
+_commit(_hroot, "c6: 再加 d（c/d 从来没一起改过）")
+f_h = vibe_lens.scan(_hroot, _dtmp() / "out", analyze=False,
+                     labels_path=_dtmp() / "l.json", rules_path=_dtmp() / "r.json")
+_hist = f_h.get("history") or {}
+_by_files = {frozenset(m["file"] for m in c["members"]): c for c in f_h["clones_human"]}
+_ab = _by_files.get(frozenset({"lib/pair_a.dart", "lib/pair_b.dart"})) or {}
+_cd = _by_files.get(frozenset({"lib/pair_c.dart", "lib/pair_d.dart"})) or {}
+check("共变率算得对（a/b 碰 4 次其中 2 次同时改 = 0.5；c/d 从未一起改 = 0）",
+      (_ab.get("co_change") or {}).get("commits_touching") == 4
+      and (_ab.get("co_change") or {}).get("commits_together") == 2
+      and abs((_ab.get("co_change") or {}).get("rate", -1) - 0.5) < 1e-9
+      and (_cd.get("co_change") or {}).get("rate") == 0.0,
+      f"ab={_ab.get('co_change')} cd={_cd.get('co_change')}")
+check("克隆列表按共变率排序（一起改的排前面——它才是真该抽的）",
+      [(c.get("co_change") or {}).get("rate") for c in f_h["clones_human"]] == [0.5, 0.0],
+      str([(c["id"], (c.get("co_change") or {}).get("rate")) for c in f_h["clones_human"]]))
+check("历史账目可复算（扫了 6 个提交、窗口与 HEAD 都记下来）",
+      _hist.get("available") is True and _hist.get("commits_scanned") == 6
+      and _hist.get("window") == 200 and len(_hist.get("head") or "") == 40,
+      str(_hist))
+# 无样本：窗口收到只有最后一次提交，这对克隆一次都没被碰过 → 必须说"无样本"，不许算成 0
+f_h1 = vibe_lens.scan(_hroot, _dtmp() / "out", analyze=False,
+                      labels_path=_dtmp() / "l.json", rules_path=_dtmp() / "r.json",
+                      history_window=1)
+_ab1 = next((c for c in f_h1["clones_human"]
+             if {m["file"] for m in c["members"]} == {"lib/pair_a.dart", "lib/pair_b.dart"}), {})
+check("没碰过的克隆是「无样本」，不是 0 分（0 样本 = 判不了）",
+      (_ab1.get("co_change") or {}).get("commits_touching") == 0
+      and (_ab1.get("co_change") or {}).get("rate") is None,
+      str(_ab1.get("co_change")))
+# 同文件内的重复：文件级共变看不出两段是不是一起改，必须说"判不了"而不是给 0
+BODY_G = "".join(f"String gc{i}() => 'GC_{i}';\n" for i in range(1, 9))
+(_hroot / "lib" / "same_file.dart").write_text(BODY_G + "\n" + BODY_G, encoding="utf-8")
+_commit(_hroot, "c7: 同一文件里也放一份重复")
+f_h2 = vibe_lens.scan(_hroot, _dtmp() / "out", analyze=False,
+                      labels_path=_dtmp() / "l.json", rules_path=_dtmp() / "r.json")
+_same = next((c for c in f_h2["clones_human"]
+              if {m["file"] for m in c["members"]} == {"lib/same_file.dart"}), {})
+check("同文件内的重复：共变率标「判不了」，不冒充「各自演进 0%」",
+      (_same.get("co_change") or {}).get("rate") is None
+      and "同一文件" in ((_same.get("co_change") or {}).get("reason") or ""),
+      str(_same.get("co_change")))
+# 不是 git 仓：不许崩，也不许假装算出了 0
+f_nogit = vibe_lens.scan(FIXTURE, _dtmp() / "out", analyze=False,
+                         labels_path=_dtmp() / "l.json", rules_path=_dtmp() / "r.json")
+check("非 git 仓：历史不可用要如实说，克隆不给共变率",
+      (f_nogit.get("history") or {}).get("available") is False
+      and all((c.get("co_change") or {}).get("rate") is None for c in f_nogit["clones_human"]),
+      str(f_nogit.get("history")))
+shutil.rmtree(_hroot.parent, ignore_errors=True)
 
 # ---- 语义标注（板块"各管什么"）：标注库在 vibe-lens 自己这边，目标仓只读 ----
 # 断言重点不是"有个数字"，而是标注落在正确板块上、陈旧标注被点名、写标注不碰目标仓。

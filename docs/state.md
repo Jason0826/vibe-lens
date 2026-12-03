@@ -1,7 +1,7 @@
 # state.md — vibe-lens 接手须知
 
-> 最后核对：2026-12-03 21:20（HEAD 见 `git log -1`；本轮 = 前后对比 `--diff`）
-> 新会话第一句：**读 docs/state.md 的接手须知，接着做「共变率」**
+> 最后核对：2026-12-03 21:35（HEAD 见 `git log -1`；本轮 = 共变率）
+> 新会话第一句：**读 docs/state.md 的接手须知，接着做「死码候选的 references」**
 
 ## 现在到哪了
 
@@ -17,29 +17,31 @@
 | `d8b8039` | 重叠成员归并（滑动窗口平移不再重复报）；span 裁齐到成员行数；认领支持 `guard`；已认领的环不再推断点；环信号加 `relation` |
 | 前一轮 | **生成物打标**：`is_generated` 一处判据（路径 `/generated/` 或头部 3 行 `GENERATED`），枢纽候选默认排除 + `rules.hubs_generated` 单列（认领照样生效，A1 不退化），克隆 `all_generated` 同源，`findings.generated_files` 清单；变异 6→7（M7 摘标记） |
 | 本轮 | **前后对比 `--diff`**：按身份比两次扫描（克隆=内容 id、死码/枢纽=路径、环=(kind,成员)、红线=(规则,边)），四类结论：已解决 / 新增 / 变严重 / 程度减轻；为分清「文件被删」与「文件被修好」加了 `findings.files`，`SCHEMA_VERSION` 1→2；**克隆零增长 = `diff.clones.grew == false`**；右栏徽章 + 开工单一行。自检 74→83 |
+| 再一轮 | **共变率** `--history-window N`：`同时改两处 / 改到任一处`（只读 git log）。建议层跟着证据改：克隆卡与 agent 问题单按共变率给不同建议（0% 就说"长得像不等于重复，别硬抽"）。三条边界：0 样本 = 无样本（不给 0 分）· 同文件内重复**判不了** · **目标不是 git 仓根就拒算**（`git log` 会往上找到外层仓，自检抓到的真事故）。自检 83→89。koi 实测：2 个跨文件簇**都是 0%** |
 
 ## 下一件（按 koi 的 agent 排的价值序）
 
-1. **共变率** —— `co_change = 同时改两处 / 改到任一处`（近 200 提交），克隆列表按它排序；这是 koi 说的"唯一硬证据"
-2. **死码候选的 `references`** —— 引用它的测试文件 + 行号 + 测试名转述
+1. **死码候选的 `references`** —— 引用它的测试文件 + 行号 + 测试名转述（koi 排的最后一件）
+2. **同文件内重复的共变率** —— 现在标"判不了"；可用 `git log -L <start>,<end>:<file>` 按行区间取历史（代价：每个区间一次 git 调用，先量耗时再决定）
 
 ## 判据与命令
 
 ```powershell
 python -m compileall -q src test      # 语法
-python test/self_check.py             # 83 项 / 3.4 秒
-python test/mutate_check.py           # 7 变异必须全红（活的判据看守，约 28 秒）
+python test/self_check.py             # 89 项 / 8.0 秒（含真建 git 仓的共变率夹具）
+python test/mutate_check.py           # 7 变异必须全红（活的判据看守，约 30–77 秒随负载）
 python src/vibe_lens.py --repo ..\koi --no-analyze
 python src/vibe_lens.py --repo ..\koi --no-analyze --diff out\koi\findings.json   # 和上一次比
+python src/vibe_lens.py --repo ..\koi --no-analyze --history-window 50            # 共变率看多长历史
 ```
 
 红线：任何新能力**先写断言看见红**再实现；改判据核心要跑变异；改 `src/template.html` 要无头截图双验（正常 + `#selftest`）。
 
 ## 基线（带取数时刻，会漂）
 
-2026-12-03 21:13 扫 koi（HEAD `888839e`）：**105 文件 / 0 孤儿 / 1 仅测试引用 / 6 人工克隆簇 + 1 生成物簇 /
+2026-12-03 21:30 扫 koi（HEAD `888839e`）：**105 文件 / 0 孤儿 / 1 仅测试引用 / 6 人工克隆簇 + 1 生成物簇 /
 生成物文件 2 个 / 16 板块标注 16-16 / 结构标识 待处理 0 + 已认领 5 + 生成物枢纽 1（`contract_types.dart` 扇入 43）/ 2 条红线 0 违规 /
-只读审计 230 文件指纹一致**。
+只读审计 230 文件指纹一致 / 共变率近 200 提交：一起改 0 簇 + 各自演进 2 簇 + 判不了 4 簇**。
 `core/host` 那条环是 koi 自己断的（`888839e` 提交说明："host 契约拆出断环"），不是我放宽口径。
 koi 有另一个会话在活跃开发，数字随时会变——引用前先重扫并写时刻（规则 44）。
 
