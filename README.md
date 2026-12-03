@@ -27,6 +27,11 @@ python src/vibe_lens.py --repo <路径> --set-rule "deny: ui/lib/src/pages -> ui
 python src/vibe_lens.py --repo <路径> --set-rule "ack-hub: ui/lib/contract/generated/contract_types.dart = 生成物契约"
 python src/vibe_lens.py --repo <路径> --set-rule "ack-cycle: ui/lib/src/pages | ui/lib/src/ui = 这两个板块互相引用是故意的"
 #   --set-rule 可重复；--rule-by 留名（谁定的这条红线）；--rules 指定别的规则库路径
+
+# 前后对比（按身份比：克隆 id / 死码路径 / 环成员 / 红线边）
+python src/vibe_lens.py --repo <路径> --diff out/<仓库名>/findings.json
+#   产物形状版本不同、或比的不是同一个仓 → 直接拒绝（两个不同口径的数字不能硬比）
+#   「克隆零增长」这个指标就靠它：新簇为 0 才算，消掉几个另算
 ```
 
 对目标仓库**只读**；产物（沙盘 HTML + findings.json + graph.json）都写在 vibe-lens 自己家。
@@ -53,6 +58,7 @@ python src/vibe_lens.py --repo <路径> --set-rule "ack-cycle: ui/lib/src/pages 
 | 克隆的 `id` + `anchor` | `id` 按重复内容取哈希（行号上下挪动 id 不变）；`anchor` 是那段的**第一行原文** | 能写进提交信息（"消掉 clone-xxxx"），也能直接 grep 定位 |
 | 环信号的 `cut_candidates` | 每个环给出"断哪个方向、要动哪几行、几条边"（自测里**真删一次**验收） | 只报"你有个环"等于把工作退回给人 |
 | `generated_files` / `rules.hubs_generated` | 生成物清单 + 生成物枢纽单列（判据：路径含 `/generated/`，或头部 3 行有 `GENERATED` 标记） | 生成物的扇入天然很大（契约/常量表），混进枢纽候选等于每轮报一次假警报；**打标不是过滤**，文件仍计入总数 |
+| `files` / `diff`（v2） | 本次扫到的文件清单 + 与上一次的差（已解决 / 新增 / 恶化，按身份比） | 只看死码名单分不出「文件被删掉」和「文件被修好」——那是相反的两件事 |
 
 **沙盘有两种视图**（顶栏切换，默认「板块」）：
 
@@ -241,11 +247,12 @@ python src/vibe_lens.py --repo <路径> --set-rule "ack-cycle: ui/lib/src/pages 
 | 功能反查 v0.1 | `--trace "关键词"`：命中文件（**只扫 lib/**，路径/内容打分、路径优先；最多列 5、其余报数）+ 反向 import 闭包（**范围 = 这个包全部 dart 文件：lib/ + tool/ + bin/ + test/ + integration_test/**，含传递依赖；测试单列）+ **枢纽/生成物标记**（被 ≥10 个文件引用就点名，免得答案被 contract/generated 带偏）；只读、不写产物、约 1 秒，`--trace-json` 给机器。自检 29 项（+15），其中"反向闭包必须覆盖 tool/ 与 bin/ 脚本"做过变异反证：把 tool/bin 从反向图里拿掉，这条必红；变异 M5 证明"答案跟着 import 图变"（掐断 api→store，若仍报传递到 main 就是没牙）。koi 实测（2026-11-29 12:53）：夸克 → 8 命中 / **61** 个文件（其中 17 个是 tool 脚本）/ 51 测试；线路 → 8 / 70 / 56；play → 39 命中（列 5）/ 79 / 61 | ✅ 2026-11-29 |
 | 声明式架构规则 v0.1 | **你写意图，它当法官**：`--set-rule "deny: A -> B[,C] = 为什么"`（可带 `\|except: glob`）按 import 图逐条查违规；`ack-hub` / `ack-cycle` / `ack-cycle-file` 认领环与枢纽（lib 内被 ≥10 个文件直接引用算枢纽），认领后移进"已认领"但仍带理由留在报告里；**没声明 = verdict undeclared（判不了，不是通过）**；陈旧规则（板块已不存在）与空洞认领（信号已消失）都被点名——空转的红线比没有红线更危险。规则库在 vibe-lens 家 `rules/<仓库名>.json`（目标仓零写入，落进去即 `ValueError`）。右栏新增两段 + 开工单携带 + `findings.rules/signals`。自检 42 → 51 项（新增 9 项；规则段本身共 22 项断言）；变异 **M6**：把违规那条 import 掐掉，违规断言必须红（同时扇入 12→11、环认领变空洞认领——证明判定跟着真实依赖走，不是把规则抄进报告）。判定四态：violated / **stale**（红线或认领空转，那段保护不存在，不算通过）/ pass（只对已声明的红线负责，且被 except 放行几条会报数）/ **undeclared**（没声明，或一条红线都没立、只有认领——认领不等于方向声明）。第一批评审抓到的五处都修了：跨包 import 成边（此前"包 A 不许 import 包 B"会假 pass）、写规则前先校验路径（此前会先写进目标仓再抛错）、认领文件环收 N 项（此前 3 文件环永远认不上）、`|except:` 位置写错要报错（此前静默失效）、规则库带仓身份（拷来的规则不许套错仓）；第二批判定的"`-> ,` 写出空 to 把规则库写坏"与"同名双包 KeyError"也修了。koi 实测（2026-11-29 17:17，`--repo ..\koi --no-analyze`）：规则未声明 → 判不了；结构标识 8 处待处理（4 板块环 + 1 文件环 + 3 枢纽：`contract_types` 35 / `app_controller` 15 / `koi_spacing` 12）；另用临时规则试跑一条 `pages → ui` 红线得 **11 处违规、7 个文件**（试跑规则**未入库**，等你说要不要立） | ✅ 2026-11-29 |
 | 生成物打标 v0.1 | **判据两半**（koi 的 agent 给的口径，2026-12-03）：① 路径含 `/generated/` 段；② 否则看**头部 3 行**有没有 `GENERATED` 标记——满足任一即算生成物。用途三处：枢纽候选**默认排除**（单列 `rules.hubs_generated`，扇入照报）、克隆 `all_generated` 用同一把尺子（混一个人写的进来就按人工代码看）、`findings.generated_files` 给清单 + 反查命中标记同源。**打标不是过滤**：文件仍计入总数、仍参与死码/克隆判定。判据刻意取严（只认前 3 行、只认大写）——误判成生成物=把它从检查里藏起来，漏判只是多一条可见噪声，代价不对等。认领生成物枢纽**仍然生效**（koi 的 A1 就是认领 `contract_types.dart`，否则它会退化成"空洞认领"逼人删掉正确判断）。自检 67 → 74 项；变异加 **M7**：摘掉头部标记，打标/排除/克隆/认领四条必须红（只认路径的假实现抓不住 → 存活即无牙） | ✅ 2026-12-03 |
+| 前后对比 v0.1 | `--diff 旧findings.json`：按**身份**比两次扫描——克隆用内容 id、死码与枢纽用仓内路径、环用 (kind, 成员)、红线用 (规则, 边)。四类结论：已解决 / 新增 / **变严重** / 程度减轻。为了分清「文件被删掉」和「文件被修好」（只看死码名单，两者都表现为"不在名单里"），`findings.files` 进产物、`SCHEMA_VERSION` 1→2；形状版本不同或不同仓之间**直接拒绝比较**（两个不同口径的数字不许硬比）。**克隆零增长 = `diff.clones.grew == false`**（新簇为 0 才算，消掉的另算）——koi 那个"克隆零增长能不能当指标"的问题到此有了机制。右栏顶部一枚可点徽章 + 开工单一行。自检 74 → 83 项。用 koi 的只读副本真改一处验证：打断一个克隆 + 新增一个未接线文件 → 报「已解决 1 / 新出现的死码 1 / 有增有减」 | ✅ 2026-12-03 |
 
 ## 自检
 
 ```powershell
-python test/self_check.py    # 74 项断言 / 2.5 秒（2026-12-03 实测）；克隆行号必须能回源验证
+python test/self_check.py    # 83 项断言 / 3.4 秒（2026-12-03 实测）；克隆行号必须能回源验证
 python test/mutate_check.py  # 测试的牙齿：七处变异必须全红 / 约 28 秒（M5 反查答案跟着图变；M6 红线违规跟着边变；M7 摘掉生成物标记）
 ```
 

@@ -304,6 +304,103 @@ check("反查里的生成物标记走同一把尺子（标记在第 4 行、小�
       and _trg.get("lib/lower.dart") is False, str(_trg))
 shutil.rmtree(_groot.parent, ignore_errors=True)
 
+# ---- 前后对比（--diff）：按 id 给「已解决 / 新增 / 恶化」 ----
+# koi 的问题："克隆零增长能不能当指标？"——只比总数看不出来"消掉一个又长出一个"。
+# 所以按身份比：克隆用内容 id、死码与枢纽用仓内路径、环用 (kind, 成员)、红线用 (规则, 边)。
+BODY_C = "".join(f"String cl{i}() => 'CL_{i}';\n" for i in range(1, 9))
+BODY_D = "".join(f"String cm{i}() => 'CM_{i}';\n" for i in range(1, 9))
+_droot = Path(tempfile.mkdtemp()) / "difffix"
+_dv1 = {
+    "lib/main.dart": "import 'hub.dart';\nimport 'was_ok.dart';\nvoid main() {}\n",
+    "lib/hub.dart": "String hub() => 'HUB';\n",
+    "lib/was_ok.dart": "String wasOk() => 'OK';\n",                       # v2 断线 → 老文件变死码（真退化）
+    "lib/orphan.dart": "String orphan() => 'O';\n",                       # 零引用孤儿
+    "lib/chain_a.dart": "import 'chain_b.dart';\nString chainA() => 'CA';\n",  # 孤儿
+    "lib/chain_b.dart": "String chainB() => 'CB';\n",                     # 传递死码（被死掉的 chain_a 引用）
+    "lib/dup_a.dart": BODY_C,                                             # 克隆（8 行）
+    "lib/dup_b.dart": BODY_C,
+}
+for _i in range(1, 10):
+    _dv1[f"lib/u{_i:02d}.dart"] = f"import 'hub.dart';\nString u{_i}() => 'U';\n"
+_mkrepo(_droot, "difffix", _dv1)
+_dtmp = lambda: Path(tempfile.mkdtemp())
+_prev = vibe_lens.scan(_droot, _dtmp() / "out", analyze=False,
+                       labels_path=_dtmp() / "l.json", rules_path=_dtmp() / "r.json")
+_prev_file = _dtmp() / "prev.json"
+_prev_file.write_text(json.dumps(_prev, ensure_ascii=False), encoding="utf-8")
+
+# v2：修掉孤儿 + 拆掉克隆 + 把死码链接线救活 + 让 was_ok 断线 + 给枢纽添 4 个引用者 + 新增一个孤儿
+(_droot / "lib" / "orphan.dart").unlink()
+(_droot / "lib" / "dup_b.dart").unlink()
+(_droot / "lib" / "main.dart").write_text(
+    "import 'hub.dart';\nimport 'chain_a.dart';\nvoid main() {}\n", encoding="utf-8")
+(_droot / "lib" / "new_orphan.dart").write_text("String nw() => 'N';\n", encoding="utf-8")
+for _i in (10, 11, 12, 13):
+    (_droot / "lib" / f"u{_i}.dart").write_text(f"import 'hub.dart';\nString u{_i}() => 'U';\n",
+                                                encoding="utf-8")
+(_droot / "lib" / "dup_c.dart").write_text(BODY_D, encoding="utf-8")
+(_droot / "lib" / "dup_d.dart").write_text(BODY_D, encoding="utf-8")
+_cur = vibe_lens.scan(_droot, _dtmp() / "out", analyze=False,
+                      labels_path=_dtmp() / "l.json", rules_path=_dtmp() / "r.json",
+                      diff_path=_prev_file)
+_d = _cur.get("diff") or {}
+_cl = _d.get("clones") or {}
+check("对比：克隆按内容 id 认出「旧簇消失、新簇出现」",
+      [c["id"] for c in _cl.get("resolved") or []] == [_prev["clones_human"][0]["id"]]
+      and [c["id"] for c in _cl.get("new") or []] == [_cur["clones_human"][0]["id"]]
+      and _cl.get("grew") is True, str(_cl))
+check("对比：删掉的孤儿与救活的孤儿分开算（一个是删除，一个是修好）",
+      [(x["file"], x["before"], x["after"]) for x in (_d.get("dead") or {}).get("removed") or []]
+      == [("lib/dup_b.dart", "orphan", "ok"), ("lib/orphan.dart", "orphan", "ok")]
+      and sorted((x["file"], x["before"], x["after"])
+                 for x in (_d.get("dead") or {}).get("fixed") or [])
+      == [("lib/chain_a.dart", "orphan", "ok"), ("lib/chain_b.dart", "dead", "ok")],
+      str(_d.get("dead")))
+check("对比：老文件刚断线算「变严重」，不是「新增死码」",
+      [(x["file"], x["before"], x["after"])
+       for x in (_d.get("dead") or {}).get("worsened") or []] == [("lib/was_ok.dart", "ok", "orphan")],
+      str((_d.get("dead") or {}).get("worsened")))
+check("对比：新增死码逐个点名（不是只报总数）",
+      sorted(x["file"] for x in (_d.get("dead") or {}).get("new") or [])
+      == ["lib/dup_c.dart", "lib/dup_d.dart", "lib/new_orphan.dart",
+          "lib/u10.dart", "lib/u11.dart", "lib/u12.dart", "lib/u13.dart"],
+      str((_d.get("dead") or {}).get("new")))
+check("对比：枢纽扇入变大算恶化（10 → 14）",
+      [(h["file"], h["fan_in_before"], h["fan_in_after"])
+       for h in (_d.get("hubs") or {}).get("worsened") or []] == [("lib/hub.dart", 10, 14)],
+      str((_d.get("hubs") or {}).get("worsened")))
+# 同一棵树再扫一遍：这才是 koi 要的那个指标——"零增长"必须能被证出来
+_cur_file = _dtmp() / "cur.json"
+_cur_file.write_text(json.dumps(_cur, ensure_ascii=False), encoding="utf-8")
+_same = vibe_lens.scan(_droot, _dtmp() / "out", analyze=False,
+                       labels_path=_dtmp() / "l.json", rules_path=_dtmp() / "r.json",
+                       diff_path=_cur_file)
+_sd = _same.get("diff") or {}
+_sdc = _sd.get("clones") or {}
+check("同一棵树重扫 = 克隆零增长（这个指标才立得住）",
+      _sdc.get("grew") is False
+      and _sdc.get("resolved") == []
+      and _sd.get("totals") == {"improved": 0, "worsened": 0},
+      str(_sd.get("totals")))
+
+def _bad_prev(payload, name):
+    p = _dtmp() / f"{name}.json"
+    p.write_text(json.dumps(payload, ensure_ascii=False) if not isinstance(payload, str) else payload,
+                 encoding="utf-8")
+    try:
+        vibe_lens.scan(_droot, _dtmp() / "out", analyze=False,
+                       labels_path=_dtmp() / "l.json", rules_path=_dtmp() / "r.json", diff_path=p)
+        return False
+    except ValueError:
+        return True
+check("产物形状版本不同不许硬比（字段含义可能变了）",
+      _bad_prev({"schema_version": 999, "repo": str(_droot)}, "v999"))
+check("不同仓的产物不许比（数字没有共同口径）",
+      _bad_prev({"schema_version": _cur["schema_version"], "repo": "C:/elsewhere/otherrepo"}, "other"))
+check("坏的旧产物必须抛错，不当成『没有可比对象』",
+      _bad_prev("{这不是 json", "bad"))
+shutil.rmtree(_droot.parent, ignore_errors=True)
+
 # ---- 语义标注（板块"各管什么"）：标注库在 vibe-lens 自己这边，目标仓只读 ----
 # 断言重点不是"有个数字"，而是标注落在正确板块上、陈旧标注被点名、写标注不碰目标仓。
 LBL_TEXT = "夹具主逻辑与入口"

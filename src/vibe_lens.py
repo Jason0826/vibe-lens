@@ -123,7 +123,9 @@ def set_labels(path: Path, repo: Path, items, by: str):
 RULES_DIR = Path(__file__).resolve().parent.parent / "rules"
 HUB_FANIN = 10           # lib 内被 ≥ 这么多文件直接 import 算"枢纽"：要么认领，要么拆
 RULES_VERSION = 1
-SCHEMA_VERSION = 1        # findings.json 的形状版本：agent 要按 id 对齐两次扫描，先得知道形状变没变
+SCHEMA_VERSION = 2        # findings.json 的形状版本：agent 要按 id 对齐两次扫描，先得知道形状变没变
+                          # v2 起带 findings.files（本次扫描的文件清单）——对比时要分清「文件被删掉」和
+                          # 「文件被修好」，只靠死码名单分不出来（两者在名单里都是"不在了"）
 # 沙盘里内嵌一份可搜的源码：输入关键词当场反查，不用回命令行（"看得见"是产品的一半）。
 # 总量超上限就不内嵌，界面降级成只搜路径——降级要如实写在页面上，不许静默少一块能力。
 SEARCH_EMBED_LIMIT = 8 * 1024 * 1024
@@ -948,6 +950,181 @@ def scan_package(repo, pkg, pkg_name, analyze, fileset, owner, pkg_libs):
         "test_files": test_files, "side_files": side_files,
     }
 
+# ---------- 前后对比（--diff）：按 id 给「已解决 / 新增 / 恶化」 ----------
+# koi 的问题："克隆零增长能不能当指标？"——只比总数看不出"消掉一个又长出一个"。
+# 所以按**身份**比：克隆用内容 id（行号挪动不变）、死码与枢纽用仓内路径、
+# 环用 (kind, 成员集合)、红线用 (规则, 边)。身份会变的那部分写在 note 里，不假装没有。
+
+# 死码严重程度：数值越大越坏。对比要看"状态变化"，不是"在不在名单里"——
+# 孤儿被接线救活是**改善**，被删掉是**已解决**，两件事不该挤进同一个篮子。
+DEAD_RANK = {"ok": 0, "testonly": 1, "dead": 2, "orphan": 3}
+
+def _dead_states(f):
+    st = {p: "orphan" for p in f.get("orphans") or []}
+    for d in f.get("transitive_dead") or []:
+        st[d["file"]] = "dead"
+    for p in f.get("test_only") or []:
+        st[p] = "testonly"
+    return st
+
+def _cycle_keys(f):
+    st = f.get("structure") or {}
+    out = set()
+    for kind, groups in (("cycle-module", st.get("cycles_module")),
+                         ("cycle-file", st.get("cycles_file"))):
+        for g in groups or []:
+            out.add(f"{kind}|{' ↔ '.join(sorted(g))}")
+    return out
+
+def _hubs(f):
+    """枢纽扇入表。生成物枢纽也算在内：它扇入变大同样是设计变了，只是不进"待处理"。"""
+    return {s["file"]: s["fan_in"] for s in f.get("signals") or [] if s.get("kind") == "hub"} | \
+           {h["file"]: h["fan_in"] for h in (f.get("rules") or {}).get("hubs_generated") or []}
+
+def _violations(f):
+    return {f"{v.get('rule')}|{v['from_file']} → {v['to_file']}"
+            for v in (f.get("rules") or {}).get("violations") or []}
+
+def _clone_sites(c):
+    return [f"{m['file']}:{m['start']}-{m['end']}" for m in c.get("members") or []]
+
+def load_previous_findings(path):
+    """旧产物。文件不存在 = 指错路了（不能静默当成"没变化"）；读坏 = 抛。两件事分开（规则 11）。"""
+    path = Path(path)
+    if not path.is_file():
+        raise ValueError(f"--diff 指的文件不存在：{path}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        raise ValueError(f"--diff 的旧产物不是合法 JSON：{path} -> {e}")
+    if not isinstance(data, dict):
+        raise ValueError(f"--diff 的旧产物不是 findings 对象：{path}")
+    return data
+
+def diff_findings(prev, cur, prev_path=None):
+    """两次扫描的差 → findings['diff']。口径不符就抛，不许拿两个不同形状的东西硬比。"""
+    if "schema_version" not in prev:
+        raise ValueError(f"旧的扫描产物里没有 schema_version：{prev_path}——不知道它是什么形状，不能比")
+    if prev["schema_version"] != cur.get("schema_version"):
+        raise ValueError(f"产物形状版本不同（上次 {prev['schema_version']}，本次 {cur.get('schema_version')}）"
+                         f"——字段含义可能已经变了，不能硬比")
+    prev_repo = str(prev.get("repo") or "")
+    if prev_repo and Path(prev_repo).name != Path(cur["repo"]).name:
+        raise ValueError(f"上次扫的是 {prev_repo}，这次是 {cur['repo']}——不同仓的数字没有共同口径")
+
+    pc = {c["id"]: c for c in prev.get("clones_human") or []}
+    cc = {c["id"]: c for c in cur.get("clones_human") or []}
+    clones = {
+        "resolved": [{"id": i, "span": pc[i].get("span"), "members": _clone_sites(pc[i])}
+                     for i in sorted(set(pc) - set(cc))],
+        "new": [{"id": i, "span": cc[i].get("span"), "members": _clone_sites(cc[i])}
+                for i in sorted(set(cc) - set(pc))],
+        "kept": len(set(pc) & set(cc)),
+        # "克隆零增长"能不能当指标，就看这一格：新簇为 0 才叫零增长（消掉的另算）
+        "grew": bool(set(cc) - set(pc)),
+    }
+
+    pdead, cdead = _dead_states(prev), _dead_states(cur)
+    # 文件清单：没有它只能看到"不在死码名单里"，分不出「被删掉」和「被救活」——那是相反的两件事。
+    pset = set(prev["files"]) if prev.get("files") is not None else None
+    cset = set(cur["files"]) if cur.get("files") is not None else None
+    dead = {"removed": [], "fixed": [], "improved": [], "worsened": [], "new": []}
+    for f in sorted(set(pdead) | set(cdead)):
+        a = DEAD_RANK.get(pdead.get(f, "ok"), 0)
+        b = DEAD_RANK.get(cdead.get(f, "ok"), 0)
+        if a == b:
+            continue
+        item = {"file": f, "before": pdead.get(f, "ok"), "after": cdead.get(f, "ok")}
+        if b == 0:
+            # 从死变活有两种：被接线救活（文件还在）/ 被删或搬走（文件没了）
+            dead["fixed" if (cset is None or f in cset) else "removed"].append(item)
+        elif b < a:
+            dead["improved"].append(item)
+        elif a == 0:
+            # 变成死码也有两种：新文件本来就是死的（还没接线）/ 老文件刚断线（真退化）
+            dead["new" if (pset is None or f not in pset) else "worsened"].append(item)
+        else:
+            dead["worsened"].append(item)
+
+    pcy, ccy = _cycle_keys(prev), _cycle_keys(cur)
+    cycles = {"resolved": sorted(pcy - ccy), "new": sorted(ccy - pcy), "kept": len(pcy & ccy)}
+
+    ph, ch = _hubs(prev), _hubs(cur)
+    hubs = {
+        "worsened": [{"file": f, "fan_in_before": ph[f], "fan_in_after": ch[f]}
+                     for f in sorted(ch) if f in ph and ch[f] > ph[f]],
+        "improved": [{"file": f, "fan_in_before": ph[f], "fan_in_after": ch[f]}
+                     for f in sorted(ch) if f in ph and ch[f] < ph[f]],
+        "resolved": [{"file": f, "fan_in_before": ph[f]} for f in sorted(set(ph) - set(ch))],
+        "new": [{"file": f, "fan_in": ch[f]} for f in sorted(set(ch) - set(ph))],
+    }
+
+    pv, cv = _violations(prev), _violations(cur)
+    violations = {"resolved": sorted(pv - cv), "new": sorted(cv - pv), "kept": len(pv & cv)}
+
+    improved = (len(clones["resolved"]) + len(dead["removed"]) + len(dead["fixed"])
+                + len(dead["improved"]) + len(cycles["resolved"]) + len(hubs["resolved"])
+                + len(hubs["improved"]) + len(violations["resolved"]))
+    worsened = (len(clones["new"]) + len(dead["new"]) + len(dead["worsened"])
+                + len(cycles["new"]) + len(hubs["new"]) + len(hubs["worsened"])
+                + len(violations["new"]))
+    verdict = ("无变化" if not improved and not worsened else
+               "净改善" if improved > worsened else
+               "净恶化" if worsened > improved else "有增有减")
+    phead = (prev.get("snapshot") or {}).get("repo_head")
+    chead = (cur.get("snapshot") or {}).get("repo_head")
+    return {
+        "previous": {"path": str(prev_path) if prev_path else None,
+                     "scanned_at": (prev.get("snapshot") or {}).get("scanned_at"),
+                     "repo_head": phead},
+        "current": {"scanned_at": (cur.get("snapshot") or {}).get("scanned_at"), "repo_head": chead},
+        "same_tree": bool(phead) and phead == chead,
+        "clones": clones, "dead": dead, "cycles": cycles, "hubs": hubs, "violations": violations,
+        "totals": {"improved": improved, "worsened": worsened},
+        "verdict": verdict,
+        "note": "身份是内容哈希：克隆的内容改过就换 id，会同时出现在「已解决」和「新增」里——"
+                "这是内容寻址的代价，不是口径错",
+    }
+
+def print_diff(dif):
+    """人话版：谁没了、谁冒出来了、谁变大了。"""
+    p = dif["previous"]
+    stamp = (p.get("scanned_at") or "未知时刻").replace("T", " ")[:16]
+    print(f'对比上次（{stamp}，HEAD {(p.get("repo_head") or "未记录")[:8]}）→ {dif["verdict"]}')
+    if not dif["same_tree"]:
+        if not p.get("repo_head"):
+            print("  注意：旧产物没记 HEAD（或目标不是 git 仓）——两次的来源对不上，数字按「不同时刻」读")
+        else:
+            print("  注意：两次的 HEAD 不同——差异里混进了这期间的提交，数字按「不同时刻」读（规则 44）")
+    cl = dif["clones"]
+    print(f'  克隆簇  已解决 {len(cl["resolved"])} / 新增 {len(cl["new"])} / 未变 {cl["kept"]}'
+          + ("　克隆零增长 ✓（没有新簇）" if not cl["grew"] else "　⚠ 有新簇出现"))
+    for c in cl["resolved"][:3]:
+        print(f'    - 已解决 {c["id"]}（{c["span"]} 行）：{", ".join(c["members"][:2])}')
+    for c in cl["new"][:3]:
+        print(f'    + 新增 {c["id"]}（{c["span"]} 行）：{", ".join(c["members"][:2])}')
+    dd = dif["dead"]
+    print(f'  死码    救活 {len(dd["fixed"])} / 删掉 {len(dd["removed"])} / 程度减轻 {len(dd["improved"])}'
+          f' / 变严重 {len(dd["worsened"])} / 新出现的死码 {len(dd["new"])}')
+    for x in (dd["worsened"] + dd["new"])[:3]:
+        print(f'    ⚠ {x["file"]}：{x["before"]} → {x["after"]}')
+    for x in (dd["fixed"] + dd["removed"] + dd["improved"])[:3]:
+        print(f'    ✓ {x["file"]}：{x["before"]} → {x["after"]}')
+    cy = dif["cycles"]
+    print(f'  环      已解决 {len(cy["resolved"])} / 新增 {len(cy["new"])} / 未变 {cy["kept"]}')
+    for k in cy["new"][:3]:
+        print(f'    ⚠ 新环 {k}')
+    for k in cy["resolved"][:3]:
+        print(f'    ✓ 环已断 {k}')
+    hb = dif["hubs"]
+    print(f'  枢纽    扇入变大 {len(hb["worsened"])} / 变小 {len(hb["improved"])}'
+          f' / 已消失 {len(hb["resolved"])} / 新出现 {len(hb["new"])}')
+    for h in hb["worsened"][:3]:
+        print(f'    ⚠ {h["file"]} 扇入 {h["fan_in_before"]} → {h["fan_in_after"]}')
+    vi = dif["violations"]
+    print(f'  红线违规 已解决 {len(vi["resolved"])} / 新增 {len(vi["new"])} / 未变 {vi["kept"]}')
+    print(f'  合计    改善 {dif["totals"]["improved"]} 处 / 恶化 {dif["totals"]["worsened"]} 处')
+
 # ---------- 主入口 ----------
 
 def git_head(repo: Path):
@@ -967,7 +1144,8 @@ def git_head(repo: Path):
     return txt if len(txt) == 40 else None
 
 
-def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rules_path: Path = None):
+def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rules_path: Path = None,
+         diff_path: Path = None):
     repo = repo.resolve()
     out_dir = Path(out_dir).resolve()
     labels_path = Path(labels_path).resolve() if labels_path else default_labels_path(repo)
@@ -1005,6 +1183,9 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
             "repo_head": git_head(repo),
         },
         "repo": str(repo), "packages": [p["name"] for p in packages],
+        # 本次扫到的 lib 文件清单（v2 起）。对比时要用它分清「这个文件被删了」和
+        # 「这个文件被修好了」——只看死码名单，两者都表现为"不在名单里"，那是两件相反的事。
+        "files": sorted(rel(f) for f in all_lib),
         "totals": {k: sum(p["totals"][k] for p in packages)
                    for k in ("dart_files", "reachable_from_main", "orphans",
                              "transitive_dead", "test_only", "standalone_scripts")},
@@ -1065,6 +1246,9 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
         rules_path, repo.name, generated, repo=repo)
     findings["rules"] = rules_out
     findings["signals"] = signals
+    if diff_path:
+        # 对比要在所有"身份"都就位之后做：克隆 id / 死码名单 / 环 / 枢纽 / 红线
+        findings["diff"] = diff_findings(load_previous_findings(diff_path), findings, diff_path)
 
     # ---- 断点候选：环的价值全在"断哪条边" ----
     # koi 的 agent 反馈："ui ↔ pages 那个环，我 grep 了三次才定位到唯一的反向边。
@@ -1196,6 +1380,8 @@ def main():
                     help="功能反查：关键词 → 命中文件 + 谁依赖它们 + 受影响的测试（只读，不写产物）")
     ap.add_argument("--trace-json", action="store_true",
                     help="反查结果按 JSON 打到标准输出（给机器读，含完整名单）")
+    ap.add_argument("--diff", default=None, metavar="旧findings.json",
+                    help="和上一次的 findings.json 比：按身份给「已解决 / 新增 / 恶化」（不写目标仓）")
     args = ap.parse_args()
 
     repo = Path(args.repo)
@@ -1243,9 +1429,9 @@ def main():
         print(f"规则已写入 {rules_path}（{len(data['deny'])} 条红线 / {len(data['acks'])} 条认领）")
     try:
         f = scan(repo, out_dir, analyze=not args.no_analyze, labels_path=labels_path,
-                 rules_path=rules_path)
+                 rules_path=rules_path, diff_path=Path(args.diff) if args.diff else None)
     except ValueError as e:
-        # 坏规则文件 / 坏 JSON / 规则库属于别的仓：都给一句人话，不甩 traceback（评审判定）
+        # 坏规则文件 / 坏 JSON / 规则库属于别的仓 / 旧产物口径不符：都给一句人话，不甩 traceback
         sys.exit(str(e))
 
     t = f["totals"]
@@ -1290,6 +1476,8 @@ def main():
         print(f"analyzer: {f['analyzer_error']}")
     else:
         print(f"analyzer unused 警告 {len(f['analyzer_unused'])}")
+    if f.get("diff"):
+        print_diff(f["diff"])
     print(f"输出 -> {out_dir}")
 
 if __name__ == "__main__":

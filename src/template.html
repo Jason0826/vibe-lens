@@ -76,6 +76,7 @@
   <div id="reset" style="position:fixed;right:346px;bottom:42px;background:#0a1220f2;border:1px solid var(--cyan);border-radius:6px;padding:6px 14px;cursor:pointer;color:#22d3ee;font-size:12px;z-index:60" onclick="clearFocus()">⤢ 回主视图</div>
   <div id="info"><span class="x" onclick="clearFocus()">✕</span><div id="info-body"></div></div>
   <div id="rail">
+    <div id="diffChip" style="display:none;cursor:pointer;margin:0 0 10px;padding:7px 10px;border-radius:6px;border:1px solid #2a3f57;background:#0d1726;font-size:12px" title="点它看谁好了、谁坏了"></div>
     <h2>▍威胁清单（点它 → 全图变暗只亮现场）</h2>
     <div id="clusters"></div>
     <h2>▍死码与黄色候选（点它 → 定位+问题单）</h2>
@@ -118,6 +119,37 @@ if (F.scan_stats) {
   document.getElementById("audit").innerHTML = SS.read_only_verified
     ? `只读审计：读 ${SS.files_fingerprinted} 文件 · <span style="color:var(--green)">写目标仓 0 字节 ✓</span>`
     : `<span style="color:#ef4444">⚠ 目标仓被改动 ${SS.target_writes} 处（不该发生，见 findings.json）</span>`;
+}
+
+// ---- 前后对比：比上次好了还是坏了（--diff 才有；没有就别占位置）----
+const stampOf = t => String(t || "?").replace("T", " ").slice(0, 16);
+function diffHtml() {
+  const DF = F.diff;
+  const C = DF.clones, D = DF.dead, CY = DF.cycles, H = DF.hubs, V = DF.violations;
+  const li = (arr, f) => (arr || []).slice(0, 6).map(x => `<div class="dim2">· ${f(x)}</div>`).join("");
+  return `<div class="row">上次：${stampOf(DF.previous.scanned_at)}（HEAD ${String(DF.previous.repo_head || "未记录").slice(0, 8)}）`
+    + (DF.same_tree ? "" : " · ⚠ 两次的 HEAD 不同或未记录，差异里可能混进提交") + `</div>
+    <div class="row"><b>克隆簇</b> 已解决 ${C.resolved.length} / 新增 ${C.new.length} / 未变 ${C.kept}　`
+    + (C.grew ? `<span style="color:#d8a834">⚠ 有新簇出现</span>` : `<span style="color:var(--green)">克隆零增长 ✓</span>`) + `</div>
+    ${li(C.new, c => `⚠ 新增 ${c.id}（${c.span} 行）：${c.members.slice(0, 2).join("、")}`)}
+    ${li(C.resolved, c => `✓ 已解决 ${c.id}（${c.span} 行）：${c.members.slice(0, 2).join("、")}`)}
+    <div class="row"><b>死码</b> 救活 ${D.fixed.length} / 删掉 ${D.removed.length} / 程度减轻 ${D.improved.length} / 变严重 ${D.worsened.length} / 新出现的死码 ${D.new.length}</div>
+    ${li(D.worsened.concat(D.new), x => `<span style="color:#d8a834">⚠ ${x.file}：${x.before} → ${x.after}</span>`)}
+    ${li(D.fixed.concat(D.removed, D.improved), x => `✓ ${x.file}：${x.before} → ${x.after}`)}
+    <div class="row"><b>环</b> 已断 ${CY.resolved.length} / 新增 ${CY.new.length} / 未变 ${CY.kept}</div>
+    ${li(CY.new, k => `⚠ 新环 ${k}`)}${li(CY.resolved, k => `✓ 环已断 ${k}`)}
+    <div class="row"><b>枢纽</b> 扇入变大 ${H.worsened.length} / 变小 ${H.improved.length} / 已消失 ${H.resolved.length} / 新出现 ${H.new.length}</div>
+    ${li(H.worsened, h => `⚠ ${h.file} 扇入 ${h.fan_in_before} → ${h.fan_in_after}`)}
+    <div class="row"><b>红线违规</b> 已解决 ${V.resolved.length} / 新增 ${V.new.length} / 未变 ${V.kept}</div>
+    <div class="dim2">${DF.note}</div>`;
+}
+if (F.diff) {
+  const el = document.getElementById("diffChip");
+  el.style.display = "";
+  el.innerHTML = `↔ <b>比上次：${F.diff.verdict}</b>　<span style="color:var(--green)">↓ 改善 ${F.diff.totals.improved}</span> / <span style="color:#d8a834">↑ 恶化 ${F.diff.totals.worsened}</span>`
+    + `<div style="color:var(--dim);font-size:11px;margin-top:2px">${stampOf(F.diff.previous.scanned_at)} 那次 → 现在 · 点开看逐条</div>`;
+  el.title = `对比 ${stampOf(F.diff.previous.scanned_at)}：${F.diff.verdict}`;
+  el.onclick = () => showInfo(`<h3>↔ 比上次：${F.diff.verdict}</h3>${diffHtml()}`);
 }
 
 // ---- 层次辅助：谁连谁（信息卡用）----
@@ -313,6 +345,15 @@ function kickoffBrief(){
     L.push(ss.read_only_verified
       ? `只读审计：扫描前后目标仓 ${ss.files_fingerprinted} 个文件（.dart/pubspec）的字节与修改时间完全一致——写目标仓 0 字节。`
       : `⚠ 只读审计异常：目标仓被改动 ${ss.target_writes} 处（${ss.changed_files.slice(0, 5).join("、")}）——动手前先查是什么改了它。`);
+  }
+  if (F.diff) {
+    const D = F.diff, C = D.clones, DD = D.dead;
+    L.push(`比上次（${stampOf(D.previous.scanned_at)}）：${D.verdict}`
+      + `——克隆 已解决 ${C.resolved.length}/新增 ${C.new.length}`
+      + (C.grew ? "（⚠ 有新簇）" : "（零增长 ✓）")
+      + `；死码 救活 ${DD.fixed.length}/删掉 ${DD.removed.length}/变严重 ${DD.worsened.length}/新死 ${DD.new.length}`
+      + `；环 已断 ${D.cycles.resolved.length}/新增 ${D.cycles.new.length}`
+      + `；红线违规 新增 ${D.violations.new.length}。`);
   }
   return L.join("\n");
 }
