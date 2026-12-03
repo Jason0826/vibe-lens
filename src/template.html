@@ -217,11 +217,15 @@ function kickoffBrief(){
   if (F.clones_human.length) {
     L.push(`克隆现场 ${F.clones_human.length} 处——动这些文件前先抽象成公共件，别抄出第三份：`);
     F.clones_human.slice(0, 8).forEach((c, i) => {
+      // 同一文件里可能有好几段重复。以前这里把首尾压成一个区间，于是"13 行重复"后面跟着
+      // "home_page.dart:323–372"（50 行）——读者会以为重复了 50 行。改成逐段列出，并说清几段。
       const byFile = {};
-      c.members.forEach(m => { byFile[m.file] = byFile[m.file] || [Infinity, 0];
-        byFile[m.file][0] = Math.min(byFile[m.file][0], m.start);
-        byFile[m.file][1] = Math.max(byFile[m.file][1], m.end); });
-      L.push(`  ${i + 1}. ${c.span} 行逐字相同：` + Object.entries(byFile).map(([k, [a, b]]) => `${k}:${a}–${b}`).join(" 与 "));
+      c.members.forEach(m => { (byFile[m.file] = byFile[m.file] || []).push(`${m.start}–${m.end}`); });
+      const parts = Object.entries(byFile).map(([k, segs]) => {
+        const shown = segs.slice(0, 3).join("、");
+        return `${k}:${shown}${segs.length > 3 ? ` …（共 ${segs.length} 段）` : (segs.length > 1 ? `（${segs.length} 段）` : "")}`;
+      });
+      L.push(`  ${i + 1}. ${c.span} 行逐字相同：` + parts.join(" 与 "));
     });
     if (F.clones_human.length > 8) L.push(`  （另有 ${F.clones_human.length - 8} 处未列）`);
   } else {
@@ -278,6 +282,7 @@ function kickoffBrief(){
   if (openS.length) {
     L.push(`结构标识待处理 ${openS.length} 处（环会越缠越大；枢纽要么认领要么拆）：`);
     openS.slice(0, 8).forEach(s => L.push(`  · ${sigDesc(s)}`));
+    if (openS.length > 8) L.push(`  （另有 ${openS.length - 8} 处未列，明细见 findings.json）`);
   } else {
     L.push(`结构标识：${SG.length ? "全部已认领（理由在 findings.json）" : "无环、无超大枢纽"}`);
   }
