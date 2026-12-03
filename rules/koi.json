@@ -1,0 +1,30 @@
+{
+ "repo": "koi",
+ "version": 1,
+ "deny": [
+  {
+   "id": "D1",
+   "from": "ui/lib/src/ui",
+   "to": [
+    "ui/lib/src/pages"
+   ],
+   "except": [],
+   "why": "通用控件层不许反过来依赖具体页面（分层倒置；法典 P1「跨层 import 一律禁止」）。注：反向依赖 pages→ui 是正常的（上层用下层控件），09:57 曾误立成那个方向，13 条违规全是假警报，已撤",
+   "by": "agent:小灵",
+   "at": "2026-12-03 15:05"
+  },
+  {
+   "id": "D2",
+   "from": "ui/lib/src/core",
+   "to": [
+    "ui/lib/src/pages"
+   ],
+   "except": [],
+   "why": "内核只认 page@1 槽，不 import 任何具体页面（plugin-architecture.md L32）",
+   "by": "agent:小灵",
+   "at": "2026-12-03 15:01"
+  }
+ ],
+ "acks": [],
+ "updated": "2026-12-03 15:01"
+}

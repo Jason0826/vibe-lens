@@ -36,11 +36,6 @@
    "by": "agent:lead(2026-11-28)",
    "at": "2026-11-28 23:32"
   },
-  "ui/lib/src/core/runtimes": {
-   "text": "源运行时：规则引擎、直播源、Emby 源与规则源存储",
-   "by": "agent:lead(2026-11-28)",
-   "at": "2026-11-28 23:32"
-  },
   "ui/lib/src/engine": {
    "text": "引擎进程监管：命令下发、新鲜度判定、进程守护重启",
    "by": "agent:lead(2026-11-28)",
@@ -60,7 +55,32 @@
    "text": "应用入口 main.dart",
    "by": "agent:lead(2026-11-28)",
    "at": "2026-11-28 23:32"
+  },
+  "ui/lib/src/playback/hook": {
+   "text": "播放钩子：片头片尾/倍速记忆这类播放前后处理",
+   "by": "agent:小灵",
+   "at": "2026-12-03 15:01"
+  },
+  "ui/lib/src/core/drive": {
+   "text": "网盘驱动：夸克这类直连取流与转存的实现",
+   "by": "agent:小灵",
+   "at": "2026-12-03 15:01"
+  },
+  "ui/lib/src/widgets": {
+   "text": "可复用的小控件（卡片/占位/角标），页面与板块共用",
+   "by": "agent:小灵",
+   "at": "2026-12-03 15:01"
+  },
+  "ui/lib/src/runtimes/rule": {
+   "text": "声明式 rule 源的运行时：规则生成、端口、适配与源包存储",
+   "by": "agent:小灵",
+   "at": "2026-12-03 15:01"
+  },
+  "ui/lib/src/playback/backend": {
+   "text": "播放后端实现：mpv 内嵌 / 外部播放器 / 后端选择与降级",
+   "by": "agent:小灵",
+   "at": "2026-12-03 15:01"
   }
  },
- "updated": "2026-11-28 23:32"
+ "updated": "2026-12-03 15:01"
 }
