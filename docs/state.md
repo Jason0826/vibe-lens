@@ -47,6 +47,14 @@ python src/vibe_lens.py --repo ..\koi --no-analyze --history-window 50          
 `core/host` 那条环是 koi 自己断的（`888839e` 提交说明："host 契约拆出断环"），不是我放宽口径。
 koi 有另一个会话在活跃开发，数字随时会变——引用前先重扫并写时刻（规则 44）。
 
+## 远程仓库（2026-12-04 起）
+
+- `origin` = `git@github.com:Jason0826/vibe-lens.git`（**必须用 SSH 形式**）
+- 为什么不用 https：这台机器的 mingit system gitconfig 把 `https://github.com/` 改写成 `gh-proxy.com`
+  只读代理——https 推送会推不上去，还会把凭据发给第三方。改成 `git@` 就绕过了
+- 推送：`git push`（main 已跟踪 `origin/main`，首次推的是 `d7b9478`，56 个提交）
+- 许可 MIT（`LICENSE` 在仓库根）；**本仓库没有 CI**，门禁在本地跑（见下）
+
 ## 与 koi 的协作方式
 
 - 反馈在 `docs/handoff-to-koi.md`（第 1 轮 + 第 2 轮），新会话直接读它就知道对家提过什么
