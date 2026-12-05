@@ -43,6 +43,31 @@
   .blab.miss { color:#46536b; }
   .legend { padding:5px 20px; font-size:11px; color:var(--dim); background:var(--panel); border-top:1px solid var(--line); }
   .legend .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin:0 4px 0 12px; }
+  /* 健康摘要：打开 3 秒的入口——三个数字 + 最该看的三个点（候选池 5） */
+  #health { padding:7px 20px 6px; background:#07101d; border-bottom:1px solid var(--line); flex:0 0 auto; }
+  #health[hidden] { display:none; }
+  #health .hrow { display:flex; gap:16px; align-items:stretch; }
+  #health .hnums { display:flex; gap:9px; flex:0 0 auto; }
+  #health .hnum { min-width:136px; max-width:172px; border:1px solid #1b2c44; border-radius:8px;
+                  padding:3px 10px 4px; background:linear-gradient(180deg,#0b1726,#081120); }
+  #health .hnum .hl { font-size:10.5px; color:var(--dim); letter-spacing:1.5px; }
+  #health .hnum .hv { font-size:23px; font-weight:600; line-height:1.2; letter-spacing:.5px; }
+  #health .hnum .hv .hu { font-size:10.5px; color:var(--dim); margin-left:3px; font-weight:400; }
+  #health .hnum .hp { font-size:10px; color:#46536b; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #health .hpoints { flex:1; display:flex; flex-direction:column; justify-content:center; gap:1px; min-width:0; }
+  #health .hpoint { display:flex; gap:8px; align-items:baseline; padding:1px 8px; border-radius:5px;
+                    cursor:pointer; border:1px solid transparent; min-width:0; }
+  #health .hpoint:hover { background:#0d1c30; border-color:#22d3ee66; }
+  #health .hpoint .hk { flex:0 0 auto; font-size:10px; letter-spacing:.5px; padding:0 6px; border-radius:3px;
+                        background:#1c3350; color:#9fc3e8; }
+  #health .hpoint.bad .hk { background:#7f1d1d; color:#ffd9d9; }
+  #health .hpoint.warn .hk { background:#4a3510; color:#ffd9a3; }
+  #health .hpoint b { font-size:12px; color:#e8f4ff; white-space:nowrap; }
+  #health .hpoint .hd { font-size:11px; color:#6c7f9a; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #health .hnotes { margin-top:3px; font-size:10.5px; color:#5b6b85; white-space:nowrap;
+                    overflow:hidden; text-overflow:ellipsis; }
+  #health .hnotes b { color:#d8a834; font-weight:400; }
+  #health .hlabel { writing-mode:vertical-rl; font-size:10px; letter-spacing:3px; color:#22d3ee88; flex:0 0 auto; }
   #info { position:fixed; left:14px; bottom:40px; width:430px; max-height:45vh; overflow-y:auto; background:#0b1420e8; backdrop-filter:blur(8px); border:1px solid #22d3ee55;
           border-radius:10px; padding:12px 14px; display:none; box-shadow:0 10px 34px #000c, 0 0 0 1px #22d3ee18; z-index:50; }
   #info h3 { font-size:13px; color:#7ff0ff; word-break:break-all; margin-bottom:6px; font-family:"Segoe UI","Microsoft YaHei",sans-serif; }
@@ -59,16 +84,21 @@
 <body>
 <div id="head">
   <h1>__TITLE__</h1>
-  <span class="stat">文件<b id="c1" class="ok">0</b></span>
-  <span class="stat">可达<b id="c2" class="ok">0</b></span>
-  <span class="stat">克隆簇<b id="c3" class="warn">0</b></span>
-  <span class="stat">死码<b id="c4" class="warn">0</b></span>
+  <span class="stat" id="scale" style="color:var(--dim);font-size:11px"></span>
   <span class="stat" id="audit" style="color:var(--dim);font-size:11px"></span>
   <input id="q" placeholder="反查：这个功能在哪（如 夸克 / play）" autocomplete="off">
   <span id="viewToggle"><button data-v="module">板块</button><button data-v="file">文件</button></span>
   <button id="edgeBtn" onclick="toggleEdges()" title="默认只画聚焦节点的连线，避免满屏交叉">连线：聚焦</button>
   <button id="kickoffBtn" onclick="openKickoff()">📋 项目开工单</button>
   <span class="stamp" id="stamp"></span>
+</div>
+<div id="health" hidden>
+  <div class="hrow">
+    <div class="hlabel">体检摘要</div>
+    <div class="hnums" id="hnums"></div>
+    <div class="hpoints" id="hpoints"></div>
+  </div>
+  <div class="hnotes" id="hnotes"></div>
 </div>
 <div id="main">
   <div id="map"></div>
@@ -105,14 +135,9 @@
 const G = __DATA__, F = __FINDINGS__, STAMP = __STAMP__, SRC = __SRC__;
 window.addEventListener("error", e => { const d = document.createElement("div"); d.style.cssText = "position:fixed;top:0;left:0;right:0;background:#7f1d1d;color:#fff;padding:10px;z-index:9999;font:13px monospace"; d.textContent = "页面脚本运行时错误: " + e.message; document.body.appendChild(d); });
 document.getElementById("stamp").textContent = "快照 " + STAMP.built + " · " + F.repo.split(/[\\/]/).pop();
-function count(el, to){ let s=null; const t0=performance.now();
-  const step=(ts)=>{ if(!s)s=ts; const p=Math.min(1,(ts-s)/900);
-    el.textContent=Math.round(to*(1-Math.pow(1-p,3))); if(p<1)requestAnimationFrame(step); };
-  requestAnimationFrame(step); }
-count(document.getElementById("c1"), F.totals.dart_files);
-count(document.getElementById("c2"), F.totals.reachable_from_main);
-count(document.getElementById("c3"), F.clones_human.length);
-count(document.getElementById("c4"), F.totals.orphans + F.totals.transitive_dead);
+// ---- 顶栏只留规模与只读审计：威胁数字统一搬到健康摘要里，一件事只有一个表示 ----
+document.getElementById("scale").textContent =
+  `规模 ${F.totals.dart_files} 文件 · 可达 ${F.totals.reachable_from_main}`;
 // ---- 只读审计：把"对目标仓零写入"变成每次可见的数字（边界 6）----
 if (F.scan_stats) {
   const SS = F.scan_stats;
@@ -384,6 +409,83 @@ function agentForNode(d, cloneInfo){
   if (cloneInfo) return AG(`${d.full} 处于克隆现场（${cloneInfo}）。请查看右栏对应威胁，把重复逻辑抽成公共件后让双方调用。`);
   return AG(`请用一句话说明 ${d.full} 的职责；如果它放错了板块，也请指出该挪去哪。板块级职责请用 --set-label 写进标注库（地图才会记得）。`);
 }
+// ---- 健康摘要（候选池 5）：打开 3 秒 = 三个数字 + 最该看的三个点 ----
+// 数字与点都由扫描器算好（findings.health），页面只渲染——判定不搬到浏览器里，才可复算。
+const HEALTH = F.health || null;
+const HLVC = { bad:"#f87171", warn:"#f0b849", ok:"#34d399", info:"#8aa0bb", unknown:"#5b6b85" };
+const H_GAP = { redline:"红线" };
+function healthPrompt(t){
+  const fo = t.focus || {}, files = (fo.files || []).join("、");
+  if (t.kind === "redline") return AG(`项目里这些地方踩了你立下的红线：${t.detail}。请判断该断哪一头——改代码让方向回来，还是这条红线本来就该放宽（放宽就把理由写清、再改规则库）。`);
+  if (t.kind === "stale") return AG(`规则库空转：${t.detail}。空转的规则/认领比没有规则更危险——你以为有保护，其实没有。请逐条确认：删掉这条，还是它指向的板块/信号改了名（那就改规则）。`);
+  if (t.kind === "dead") return AG(`项目里有死码候选：${t.detail}。删之前先看 findings.json 的 dead_references（谁在字符串、脚本、测试里点过它的名）——有测试真在用它，它就不是死码。`);
+  if (t.kind === "clone") return AG(`这里有一段逐字重复：${t.detail}。${t.title}。请判断该不该合成一个公共件——一起改的才该抽，各走各的就别硬抽。`);
+  if (t.kind === "cycle") return AG(`项目里有 import 环：${t.title}。${t.detail}。请判断用回调/接口倒置断开哪一条边，还是认领它并写清理由。`);
+  if (t.kind === "hub") return AG(`项目里 ${t.title}。请判断它该拆（谁该留在外面、怎么切接口），还是本来就该是枢纽——是的话写进规则库认领并写清理由。`);
+  return AG(`先看这处：${t.title}（${t.detail}）${files ? "；涉及 " + files : ""}`);
+}
+function healthFocus(t){
+  const fo = t.focus || {};
+  let sel = null;
+  if ((fo.modules || []).length) sel = cy.nodes().filter(n => n.data("mod") && fo.modules.includes(n.data("mod")));
+  else if ((fo.files || []).length) sel = cy.nodes().filter(n => !n.data("mod") && fo.files.includes(n.id()));
+  const go = () => {
+    if (!sel || !sel.length) return;
+    cy.resize();
+    cy.elements().addClass("dimmed");
+    // 文件节点长在板块框里：父框不还原的话，子节点会跟着父框一起变暗（标签成了灰的）
+    sel.union(sel.parents()).removeClass("dimmed");
+    sel.addClass("focusN");
+    // 连邻居一起框进来：只框一个点会被放大到几十倍，字比屏幕还大（看不清上下文）
+    cy.fit(sel.closedNeighborhood().union(sel).union(sel.parents()), 120);
+    if (cy.zoom() > 2.2) { cy.zoom(2.2); cy.center(sel); }
+  };
+  // 默认是板块视图（另一张图）：先切到文件视图，等容器有尺寸再 fit——
+  // 在隐藏容器上 fit 会把视口算成 0（模板里踩过两次，注释见上方 rail 那行）
+  if (currentView !== "file") { setView("file"); setTimeout(go, 120); } else go();
+}
+if (HEALTH && (HEALTH.numbers || []).length) {
+  document.getElementById("health").hidden = false;
+  document.getElementById("hnums").innerHTML = HEALTH.numbers.map(n => {
+    const parts = (n.parts || []).map(p => `${p.label} ${p.value}`).join(" · ");
+    const gaps = (n.unmeasured || []).map(k => H_GAP[k] || k);
+    const unknown = n.level === "unknown" && !n.value;
+    const gapTag = gaps.length ? `<span style="color:#d8a834">（${gaps.join("、")}未测）</span>` : "";
+    return `<div class="hnum" title="${n.label}：${parts}${gaps.length ? "（" + gaps.join("、") + "没测）" : ""}">`
+      + `<div class="hl">${n.label}${gapTag}</div>`
+      + `<div class="hv" style="color:${HLVC[n.level] || "#e8f4ff"}">${unknown ? "判不了" : n.value}`
+      + `<span class="hu">${unknown ? "" : n.unit}</span></div>`
+      + `<div class="hp">${parts}</div></div>`;
+  }).join("");
+  document.getElementById("hpoints").innerHTML = (HEALTH.top || []).length
+    ? HEALTH.top.map((t, i) => `<div class="hpoint ${t.level || ""}" data-i="${i}" title="点它 → 全图变暗只亮现场">`
+        + `<span class="hk">${t.label || ""}</span><b>${t.title || ""}</b>`
+        + `<span class="hd">${t.detail || ""}</span></div>`).join("")
+      + (HEALTH.dropped ? `<div class="hpoint" style="cursor:default"><span class="hk" style="background:#16202f;color:#5b6b85">另</span>`
+        + `<span class="hd">还有 ${HEALTH.dropped} 类候选没列出来——明细在右栏</span></div>` : "")
+    : `<div class="hpoint"><span class="hk">无</span><b>没有该先看的点</b>`
+      + `<span class="hd">三个数字都是 0 或已认领——明细仍在右栏</span></div>`;
+  const notes = (HEALTH.notes || []).slice();
+  const nb = document.getElementById("hnotes");
+  nb.innerHTML = notes.map(s => `<span>· ${s}</span>`).join(" ");
+  nb.title = notes.join("\n");
+  document.querySelectorAll("#health .hpoint[data-i]").forEach(el => el.addEventListener("click", () => {
+    const t = HEALTH.top[+el.dataset.i]; if (!t) return;
+    healthFocus(t);
+    showInfo(`<h3>${t.label || ""}：${t.title || ""}</h3><div class="row">${t.detail || ""}</div>${healthPrompt(t)}`);
+  }));
+}
+// 交互自检钩子（无头截图用）：#selftest-health 自动点摘要里第一个能落到图上的点
+if (location.hash === "#selftest-health") setTimeout(() => {
+  const els = [...document.querySelectorAll("#health .hpoint[data-i]")];
+  const withFocus = els.find(el => {
+    const t = HEALTH && HEALTH.top[+el.dataset.i];
+    const fo = (t && t.focus) || {};
+    return (fo.files || []).length || (fo.modules || []).length;
+  });
+  (withFocus || els[0] || { click(){} }).click();
+}, 400);
+
 function clearFocus(){ cy.elements().removeClass("dimmed focusN focusE impN impE"); infoBox.style.display = "none";
   cy.fit(cy.elements(), 50); }
 document.addEventListener("keydown", e => { if (e.key === "Escape") clearFocus(); });

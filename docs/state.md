@@ -1,6 +1,6 @@
 # state.md — vibe-lens 接手须知
 
-> 最后核对：2026-12-05 22:45（HEAD `bcfb4e3`，tag **v0.1.1**，已推 GitHub）
+> 最后核对：2026-12-05 23:25 · **v0.2.0**（健康摘要落地；门禁数字都是本机实测，见 §基线）
 
 ## 新会话怎么开工（先读这三段，其余按需）
 
@@ -23,8 +23,14 @@
 
 ## 现在到哪了
 
+**v0.2.0（2026-12-05）**：**打开 3 秒就知道先看哪**。`findings.health` = 三个数字（死码 / 重复 /
+结构，各带分量，总数=分量和）+ 最该看的三个点（红线 > 空转 > 死码 > 重复 > 环 > 枢纽，每个点能点中图）
++ `notes`（判不了的事：没立红线、analyzer 没跑、共变率算不了、板块没标注）。产品侧顶栏换成
+「体检摘要」带，原来四个裸计数退场（一件事一个表示）。判据核心一个字节没改（变异 7/7 不变）。
+自检 **115 项**（99 → 115）。
+
 **v0.1.1（2026-12-05）**：第一个有版本号的快照，已推 `git@github.com:Jason0826/vibe-lens.git`，
-tag `v0.1.1`；`main` 与 `origin/main` 同步，工作树干净。自检 **99 项**，变异 **7/7**。
+tag `v0.1.1`。
 
 产品侧（池 1 已收口）：结构鸟瞰 + 功能反查 + 语义标注 + 声明式规则 + 板块/文件双视图 +
 沙盘内反查（源码内嵌）+ 开工简报 + 按 id 可对齐的产物（schema_version / snapshot / 克隆 anchor / 环断点候选）
@@ -46,10 +52,11 @@ tag `v0.1.1`；`main` 与 `origin/main` 同步，工作树干净。自检 **99 �
 生成物不是人工枢纽（A1 认领仍生效）· koi 6 个克隆簇里 4 个是"长得像"不是重复 · 那个黄色候选
 `category_browse_page.dart` 有 6 处点名、是活代码。
 
-## 下一件（koi 的清单已全清，按自己的节奏往下走）
+## 下一件（候选池 5 已落地，剩下的按自己的节奏）
 
-1. **候选池 5 健康摘要** —— 打开 3 秒给三个数字 + 最该看的三个点（小，先做；验收：新开一眼就知道该看哪）
-2. **候选池 4 TS 产品级** —— soulbridge 当狗粮，v1 验收线③的载体（最大的一件）
+1. **候选池 4 TS 产品级** —— soulbridge 当狗粮，v1 验收线③的载体（最大的一件）
+2. 摘要的下一步（**不是承诺，只是想到的两点**）：`--diff` 接进摘要（"比上次多看了什么"）、
+   数字点开能跳到右栏对应段落——现在只有"三个点"可点
 3. 挂账未做：`dead_references` 只扫本包（跨包同名不查，输出里已写 scope）；**CI 没接**——
    **CI 没接**——`compileall + self_check` 在 Linux 上没实跑过，按"没跑过的不算数"，
    接之前要先在 docker/act 里干跑一次，别往仓库里塞一个没验过的 workflow
@@ -57,24 +64,29 @@ tag `v0.1.1`；`main` 与 `origin/main` 同步，工作树干净。自检 **99 �
 ## 判据与命令
 
 ```powershell
-python src/vibe_lens.py --version      # vibe-lens 0.1.1（版本号只在代码里声明一次）
+python src/vibe_lens.py --version      # vibe-lens 0.2.0（版本号只在代码里声明一次）
 python -m compileall -q src test       # 语法
-python test/self_check.py              # 99 项 / 10.0 秒（含两个真建 git 仓的夹具）
-python test/mutate_check.py            # 7 变异必须全红（活的判据看守，约 30–90 秒随负载）
+python test/self_check.py              # 115 项 / 11.7–12.0 秒（含两个真建 git 仓的夹具）
+python test/mutate_check.py            # 7 变异必须全红（活的判据看守，约 30–110 秒随负载）
 python src/vibe_lens.py --repo ..\koi --no-analyze
 python src/vibe_lens.py --repo ..\koi --no-analyze --diff out\koi\findings.json   # 和上一次比
 python src/vibe_lens.py --repo ..\koi --no-analyze --history-window 50            # 共变率看多长历史
 ```
 
-红线：任何新能力**先写断言看见红**再实现；改判据核心要跑变异；改 `src/template.html` 要无头截图双验（正常 + `#selftest`）。
+红线：任何新能力**先写断言看见红**再实现；改判据核心要跑变异；改 `src/template.html` 要无头截图双验
+（正常 + `#selftest`，新增的摘要带再验一张 `#selftest-health`）。
 
 ## 基线（带取数时刻，会漂——**引用前先重扫**）
 
-2026-12-05 22:42 扫 koi（HEAD `7c9fd6d`）：**118 文件 / 0 孤儿 / 0 传递死码 / 0 仅测试引用 /
+2026-12-05 23:15 扫 koi（HEAD `e4433ac`）：**118 文件 / 0 孤儿 / 0 传递死码 / 1 仅测试引用
+（`engine_command.dart`，名字还出现在 `test/engine_command_check.dart:12`）/
 5 人工克隆簇（一起改 2 + 各自演进 3）+ 1 生成物簇 / 生成物文件 2 个 / 17 板块（职责标注 16/17，
 未标注 `ui/lib/src/core/runtimes`）/ 结构标识 待处理 3 + 已认领 4 + **空洞认领 1（A4：`koi_client.dart`
 扇入已掉到 10 以下）** / verdict **stale** / 2 条红线 0 违规 / 只读审计 258 文件指纹一致 / 沙盘内嵌 1.1 MB**。
-扫描耗时 **16.3 秒**（12-03 是 3.0 秒：文件 105→118，且 200 次 `git log -L` 随簇变多）。
+扫描耗时 **4.1 秒**（12-03 是 3.0 秒、12-05 22:42 是 16.3 秒：文件数 105→118，`git log -L` 的 200 次
+调用随负载与缓存浮动）。**健康摘要（本次新增）**：死码 1 · 重复 5 簇（一起改 2 / 各走各的 3）·
+结构 3 处（红线 0 / 环 2 / 枢纽 1）；三个点 = 空转的认领 A4 → `engine_command.dart` 死码 →
+`local_stack.dart` 9 行重复（共变 50%）；备注 3 条（认领空转、analyzer 没跑、1/17 板块没标注）。
 
 两个"该谁处理"的活口，新会话可直接接着做（都属于 koi 侧，不是 vibe-lens 的 bug）：
 

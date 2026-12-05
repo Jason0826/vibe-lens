@@ -590,6 +590,133 @@ check("黄色候选（仅测试引用）点名到「哪个测试、第几行」"
       str(_ot))
 shutil.rmtree(_rref.parent, ignore_errors=True)
 
+# ---- 健康摘要（候选池 5）：打开 3 秒 = 三个数字 + 最该看的三个点 ----
+# 为什么要有它：池 1–4 把"看得见"做完了，可打开报告还是要自己找先看哪里。
+# 摘要只做两件事：① 三个威胁通道各报一个数（死码 / 重复 / 结构）；② 指出最该先看的
+# 三个点（带 file:line 级的落点，点得中图）。两条不许糊：**三个数字必须等于各自分量之和**
+# （聚合要对账，规则 51），**判不了的说判不了**（没立红线时"0 违规"是假安心，规则 20）。
+_hroot = Path(tempfile.mkdtemp()) / "healthfix"
+BODY_HA = "".join(f"String ha{i}() => 'HA_{i}';\n" for i in range(1, 9))   # 8 行 = 克隆窗口
+_hfiles = {
+    "lib/main.dart": ("import 'hub.dart';\nimport 'a/one.dart';\nimport 'a/two.dart';\n"
+                      "import 'b/dos.dart';\nimport 'b/tres.dart';\n"
+                      "import 'dup_a.dart';\nimport 'dup_b.dart';\nimport 'c/x01.dart';\nvoid main() {}\n"),
+    "lib/hub.dart": "String hub() => 'HUB';\n",
+    # a/one ↔ b/uno 互相 import：既是红线违规，也是一个板块环 + 一个文件环。
+    # a、b 两个目录各放 3 个文件——≤2 文件的小目录会被收拢进父板块（ROLLUP_LIMIT），
+    # 那样 lib/a 就不存在了，红线会变成"指向已消失的板块"（这条断言自己会红）。
+    "lib/a/one.dart": "import '../b/uno.dart';\nString one() => 'ONE';\n",
+    "lib/a/two.dart": "import 'three.dart';\nString two() => 'TWO';\n",
+    "lib/a/three.dart": "String three() => 'THREE';\n",
+    "lib/b/uno.dart": "import '../a/one.dart';\nString uno() => 'UNO';\n",
+    "lib/b/dos.dart": "String dos() => 'DOS';\n",
+    "lib/b/tres.dart": "String tres() => 'TRES';\n",
+    # 死码：零引用孤儿 + 传递死码 + 仅测试引用，三种各一个
+    "lib/dead_a.dart": "import 'dead_b.dart';\nString deadA() => 'DA';\n",
+    "lib/dead_b.dart": "String deadB() => 'DB';\n",
+    "lib/dup_a.dart": BODY_HA,
+    "lib/dup_b.dart": BODY_HA,
+    "lib/only_tests.dart": "String ot() => 'OT';\n",
+    "test/only_test.dart": "import 'package:healthfix/only_tests.dart';\nvoid main() {}\n",
+}
+for _i in range(1, 11):   # x01…x10 都 import ../hub.dart：扇入 11 ≥ 阈值 10 = 枢纽
+    _hfiles[f"lib/c/x{_i:02d}.dart"] = (f"import '../hub.dart';\n"
+                                       + (f"import 'x{_i+1:02d}.dart';\n" if _i < 10 else "")
+                                       + f"String x{_i}() => 'X';\n")
+_mkrepo(_hroot, "healthfix", _hfiles)
+_hrules = Path(tempfile.mkdtemp()) / "hrules.json"
+vibe_lens.set_rule(_hrules, _hroot, "deny: lib/a -> lib/b = 页面不该直接依赖组件层", by="test")
+vibe_lens.set_rule(_hrules, _hroot, "ack-hub: lib/nowhere.dart = 空洞认领（指向已消失的信号）",
+                   by="test")
+_hout = _dtmp() / "out"
+f_hh = vibe_lens.scan(_hroot, _hout, analyze=False,
+                      labels_path=_dtmp() / "l.json", rules_path=_hrules)
+HE = f_hh.get("health") or {}
+_hnum = {n.get("key"): n for n in HE.get("numbers") or []}
+check("健康摘要入口存在（health_summary）", hasattr(vibe_lens, "health_summary"))
+check("摘要给三个数字，固定顺序：死码 / 重复 / 结构",
+      [n.get("key") for n in HE.get("numbers") or []] == ["dead", "dup", "risk"],
+      str([n.get("key") for n in HE.get("numbers") or []]))
+check("三个数字都带标签、单位、等级（不是光秃秃一个数）",
+      len(HE.get("numbers") or []) == 3
+      and all(n.get("label") and n.get("unit") and n.get("level") in ("ok", "warn", "bad", "unknown")
+              for n in HE["numbers"]), str(HE.get("numbers")))
+_hparts = {k: {p["key"]: p["value"] for p in ((_hnum.get(k) or {}).get("parts") or [])}
+           for k in ("dead", "dup", "risk")}
+_hsum = lambda k: sum(p["value"] for p in ((_hnum.get(k) or {}).get("parts") or []))
+check("死码数字 = 孤儿 + 传递死码 + 仅测试引用（聚合对账：总数等于各分量之和）",
+      (_hnum.get("dead") or {}).get("value") == 3
+      and _hsum("dead") == 3
+      and _hparts["dead"].get("transitive_dead") == 1,
+      str(_hnum.get("dead")))
+check("重复数字 = 一起改的真重复 + 各走各的 + 判不了（三档加起来等于总数）",
+      (_hnum.get("dup") or {}).get("value") == 1
+      and _hsum("dup") == 1
+      and _hparts["dup"].get("unknown") == 1,
+      str(_hnum.get("dup")))
+check("结构数字 = 红线违规 + 待处理环 + 待处理枢纽（认领过的不算待处理）",
+      (_hnum.get("risk") or {}).get("value") == 5
+      and _hparts["risk"] == {"redline": 1, "cycle": 3, "hub": 1},
+      str(_hnum.get("risk")))
+_htop = HE.get("top") or []
+check("最该看的点最多三个，且最急的是「自己立下的红线被踩」",
+      len(_htop) == 3 and bool(_htop) and _htop[0].get("kind") == "redline",
+      str([t.get("kind") for t in _htop]))
+check("排序按「假保护 > 死码」：空转的规则/认领排第二（它比死码更该先看）",
+      [t.get("kind") for t in HE.get("top") or []] == ["redline", "stale", "dead"],
+      str([t.get("kind") for t in HE.get("top") or []]))
+check("取舍可见：候选 6 类只列 3 类，舍掉几类要报数",
+      HE.get("candidates") == 6 and HE.get("shown") == 3 and HE.get("dropped") == 3,
+      str({k: HE.get(k) for k in ("candidates", "shown", "dropped")}))
+check("三个点都落在地图上（focus 指向真实存在的文件/板块，点了才有效）",
+      len(_htop) == 3 and all(
+          (not (t.get("focus") or {}).get("files")
+           or set(t["focus"]["files"]) <= set(f_hh["files"]))
+          and (not (t.get("focus") or {}).get("modules")
+               or set(t["focus"]["modules"]) <= {m["module"] for m in f_hh["modules"]})
+          for t in _htop), str([t.get("focus") for t in _htop]))
+check("每个点都带一句人话 + 证据（title/detail 都不许空）",
+      len(_htop) == 3 and all(t.get("title") and t.get("detail") for t in _htop),
+      str([(t.get("title"), t.get("detail")) for t in _htop]))
+# 摘要必须跟着事实走：把违规那条 import 修好，第一个点必须不再是红线
+# （只把数字写死、或排序写死的假实现，这一条抓不住就白写）
+_hfix = Path(tempfile.mkdtemp()) / "healthfix"
+shutil.copytree(_hroot, _hfix)
+(_hfix / "lib" / "a" / "one.dart").write_text("String one() => 'ONE';\n", encoding="utf-8")
+f_hh2 = vibe_lens.scan(_hfix, _dtmp() / "out", analyze=False,
+                       labels_path=_dtmp() / "l.json", rules_path=_hrules)
+_h2k = [t.get("kind") for t in (f_hh2.get("health") or {}).get("top") or []]
+check("把红线那条 import 修好 → 摘要第一个点跟着变（不是把排序抄进报告）",
+      "redline" not in _h2k and bool(_h2k) and _h2k[0] == "stale", str(_h2k))
+# 判不了就说判不了：没立红线时"0 违规"是假安心；analyzer 没跑也不能装成没警告
+_hno = vibe_lens.scan(_hroot, _dtmp() / "out", analyze=False,
+                      labels_path=_dtmp() / "l.json", rules_path=_dtmp() / "no_rules.json")
+_hno_nums = {n.get("key"): n for n in (_hno.get("health") or {}).get("numbers") or []}
+_hno_risk = _hno_nums.get("risk") or {}
+_hno_notes = " ".join((_hno.get("health") or {}).get("notes") or [])
+check("没立红线：结构数字把「红线」记成未测（0 违规不是通过）",
+      _hno_risk.get("unmeasured") == ["redline"] and "判不了" in _hno_notes, str(_hno_risk))
+# 干净仓（没死码、没重复、没环、没枢纽）+ 没立红线：三个数字都该是"没有/判不了"，
+# 而 0 违规绝不许印成 ok——判不了和没问题必须长得不一样（规则 11/20）。
+_cleanroot = Path(tempfile.mkdtemp()) / "cleanfix"
+_mkrepo(_cleanroot, "cleanfix", {"lib/main.dart": "String mainThing() => 'M';\n"})
+_clean = vibe_lens.scan(_cleanroot, _dtmp() / "out", analyze=False,
+                        labels_path=_dtmp() / "l.json", rules_path=_dtmp() / "no_rules.json")
+_cnum = {n.get("key"): n for n in (_clean.get("health") or {}).get("numbers") or []}
+check("干净仓：死码/重复是 ok，结构是 unknown（没立红线就判不了，不是通过）",
+      [(_cnum.get(k) or {}).get("level") for k in ("dead", "dup")]
+      == ["ok", "ok"] and (_cnum.get("risk") or {}).get("value") == 0
+      and (_cnum.get("risk") or {}).get("level") == "unknown", str(_cnum))
+check("判不了的事都写在备注里：analyzer 没跑 / 共变率算不了（不许装成没警告）",
+      "analyzer" in _hno_notes and "共变" in _hno_notes, _hno_notes)
+# 页面上要真有这个入口：一个 id="health" 的块 + 页面脚本读 F.health
+_page = (_hout / "healthfix-map.html").read_text(encoding="utf-8")
+check("沙盘页面带健康摘要入口（id=health，脚本读 F.health）",
+      'id="health"' in _page and "F.health" in _page, f"len={len(_page)}")
+shutil.rmtree(_hroot.parent, ignore_errors=True)
+shutil.rmtree(_hfix.parent, ignore_errors=True)
+shutil.rmtree(_cleanroot.parent, ignore_errors=True)
+
 # ---- 版本号与 CHANGELOG 对账（v0.1.1 起） ----
 # 版本号只有一个权威：代码里的 VERSION。CHANGELOG 顶部必须写同一个数——
 # 两处各写一遍、没人对账，就是"文档落后于代码"的入口（规则 27/6）。

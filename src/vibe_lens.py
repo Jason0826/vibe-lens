@@ -21,7 +21,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # 版本号只在这一处声明：CHANGELOG.md 顶部必须与它一致（self_check 会对账，
 # 防"代码一处、文档一处"的漂移，规则 6/27）。发版时改这里 + CHANGELOG + 打 tag。
-VERSION = "0.1.1"
+VERSION = "0.2.0"
 
 DIRECTIVE_RE = re.compile(r"^\s*(?:import|export|part)\s+['\"]([^'\"]+)['\"]", re.M)
 NAME_RE = re.compile(r"^name:\s*([^\s#]+)", re.M)
@@ -1286,6 +1286,236 @@ def co_change(clones, commits, window, repo):
     return sorted(clones, key=lambda c: (-(c["co_change"]["rate"]
                                            if c["co_change"]["rate"] is not None else -1), -c["span"]))
 
+# ---------- 健康摘要：打开 3 秒的三个数字 + 最该看的三个点（候选池 5） ----------
+
+HEALTH_TOP = 3            # 只给三个点：再多就不是"3 秒"了（候选总数照样报出来，取舍可见）
+HEALTH_FOCUS_CAP = 30     # 一个点最多把多少个文件拖到地图上（其余在 detail 里报数）
+# 严重度顺序就是这张表（唯一一处声明）：先看「自己声明过的方向被踩」，再看「以为有保护、其实没有」，
+# 然后才是死码 / 重复 / 环 / 枢纽。level 只决定颜色，不参与排序；这里**不是**打分表——
+# 它是"先看哪个"的顺序，不是一个可比较的健康分数（规则 49：只防退化，不追统一分数）。
+HEALTH_KINDS = {
+    "redline": {"rank": 0, "level": "bad", "label": "红线违规"},
+    "stale": {"rank": 1, "level": "bad", "label": "空转的规则/认领"},
+    "dead": {"rank": 2, "level": "warn", "label": "死码候选"},
+    "clone": {"rank": 3, "level": "warn", "label": "重复"},
+    "cycle": {"rank": 4, "level": "warn", "label": "环"},
+    "hub": {"rank": 5, "level": "info", "label": "枢纽"},
+}
+
+
+def health_summary(findings):
+    """把一份 findings 压成「三个数字 + 最该看的三个点」。
+
+    它**不引入新事实**：每个数字都能从 findings 的其它字段复算，且带 parts
+    （总数 = 各分量之和，规则 51 的聚合对账）。三条不许糊的边界：
+
+    ① 判不了 ≠ 没问题：没立红线时结构数字记 level=unknown（0 违规不是通过，规则 20）；
+    ② 取舍要可见：只列三个点，但报出候选几类、舍掉几类（规则 18）；
+    ③ 每个点都要落到地图上（focus 指针），否则"先看这里"等于白说——点了得有反应。
+
+    它是派生视图，所以不进 diff、不改 SCHEMA_VERSION：形状只增不改，旧产物照样能比。
+    """
+    orphans = findings.get("orphans") or []
+    transitive = findings.get("transitive_dead") or []
+    test_only = findings.get("test_only") or []
+    clones = findings.get("clones_human") or []
+    rules = findings.get("rules") or {}
+    signals = findings.get("signals") or []
+    open_signals = [s for s in signals if not s.get("acked")]
+    open_cycles = [s for s in open_signals if str(s.get("kind") or "").startswith("cycle-")]
+    open_hubs = [s for s in open_signals if s.get("kind") == "hub"]
+    violations = rules.get("violations") or []
+
+    def rate_of(c):
+        return (c.get("co_change") or {}).get("rate")
+
+    hot = [c for c in clones if rate_of(c) is not None and rate_of(c) >= 0.5]
+    cold = [c for c in clones if rate_of(c) is not None and rate_of(c) < 0.5]
+    unjudged = [c for c in clones if rate_of(c) is None]
+
+    # parts 是**有序的**分量清单（不是字典）：总数 = 各分量之和（规则 51 的聚合对账），
+    # 标签也只在这里定义一次——页面/终端只是渲染，不再各写一份中文名。
+    dead_parts = [{"key": "orphans", "label": "孤儿", "value": len(orphans)},
+                  {"key": "transitive_dead", "label": "传递死码", "value": len(transitive)},
+                  {"key": "test_only", "label": "仅测试引用", "value": len(test_only)}]
+    dup_parts = [{"key": "hot", "label": "一起改", "value": len(hot)},
+                 {"key": "cold", "label": "各走各的", "value": len(cold)},
+                 {"key": "unknown", "label": "判不了", "value": len(unjudged)}]
+    risk_parts = [{"key": "redline", "label": "红线", "value": len(violations)},
+                  {"key": "cycle", "label": "环", "value": len(open_cycles)},
+                  {"key": "hub", "label": "枢纽", "value": len(open_hubs)}]
+    rp = {p["key"]: p["value"] for p in risk_parts}
+
+    def total(parts):
+        return sum(p["value"] for p in parts)
+
+    # 结构这一项：有红线被踩 = bad；只有环/枢纽 = warn；量不到任何东西又没立红线 = unknown。
+    # 一条红线都没立时，「红线」这一格是**没测**而不是 0——所以数字带 unmeasured 清单：
+    # value 只算量到的那些，缺口单独写出来（空样本不是判决，规则 20）。
+    redline_unmeasured = not (rules.get("exists") and (rules.get("deny_declared") or 0) > 0)
+    if rp["redline"]:
+        risk_level = "bad"
+    elif total(risk_parts):
+        risk_level = "warn"
+    elif redline_unmeasured:
+        risk_level = "unknown"
+    else:
+        risk_level = "ok"
+    numbers = [
+        {"key": "dead", "label": "死码候选", "unit": "个", "value": total(dead_parts),
+         "parts": dead_parts, "unmeasured": [],
+         "level": "warn" if total(dead_parts) else "ok"},
+        {"key": "dup", "label": "重复簇", "unit": "簇", "value": len(clones),
+         "parts": dup_parts, "unmeasured": [],
+         "level": "warn" if clones else "ok"},
+        {"key": "risk", "label": "结构待处理", "unit": "处", "value": total(risk_parts),
+         "parts": risk_parts, "unmeasured": ["redline"] if redline_unmeasured else [],
+         "level": risk_level},
+    ]
+
+    # ---- 候选点：每种证据最多一个点（三个数字管"有多大"，三个点管"先看哪里"）----
+    cands = []
+
+    if violations:
+        rules_hit = {v.get("rule") or "未编号" for v in violations}
+        head = violations[0]
+        detail = (f"{head.get('from_file')} → {head.get('to_file')}"
+                  f"（{head.get('why') or '这条规则没写理由'}）")
+        if len(violations) > 1:
+            detail += f"；另有 {len(violations) - 1} 处"
+        cands.append({
+            "kind": "redline",
+            "title": f"你立下的红线被踩 {len(violations)} 处（{'、'.join(sorted(rules_hit))}）",
+            "detail": detail,
+            "focus": {"type": "files", "files": list(dict.fromkeys(
+                [v.get("from_file") for v in violations] + [v.get("to_file") for v in violations]
+            ))[:HEALTH_FOCUS_CAP]},
+        })
+
+    stale_bits = []
+    for d in rules.get("orphan_deny") or []:
+        stale_bits.append(f"红线 {d.get('id')} 指向已消失的板块 {'、'.join(d.get('missing') or [])}")
+    for a in rules.get("orphan_acks") or []:
+        stale_bits.append(f"认领 {a.get('id')} 指向已消失的信号 {a.get('key')}")
+    for g in rules.get("guards_broken") or []:
+        stale_bits.append(f"认领 {g.get('id')} 的守卫文件 {g.get('guard')} 不在了")
+    if stale_bits:
+        detail = "；".join(stale_bits[:2]) + (f"；另有 {len(stale_bits) - 2} 条" if len(stale_bits) > 2 else "")
+        cands.append({
+            "kind": "stale",
+            "title": f"{len(stale_bits)} 条规则/认领在空转——你以为有保护，其实没有",
+            "detail": detail,
+            "focus": {},
+        })
+
+    dead_files = list(orphans) + [d.get("file") for d in transitive] + list(test_only)
+    if dead_files:
+        named = [f for f in dead_files if (findings.get("dead_references") or {}).get(f, {}).get("count")]
+        detail = "、".join(dead_files[:2]) + (f" 等 {len(dead_files)} 个" if len(dead_files) > 2 else "")
+        if named:
+            detail += f"；其中 {len(named)} 个的名字还出现在测试/脚本里，删之前先看点名清单"
+        cands.append({
+            "kind": "dead",
+            "title": (f"{len(dead_files)} 个：孤儿 {len(orphans)} / 传递死码 "
+                      f"{len(transitive)} / 仅测试引用 {len(test_only)}"),
+            "detail": detail,
+            "focus": {"type": "files", "files": dead_files[:HEALTH_FOCUS_CAP]},
+        })
+
+    if clones:
+        # 一起改的排前面（真该抽），判不了的次之，各走各的垫底——建议跟着证据走
+        best = sorted(clones, key=lambda c: (-(rate_of(c) if rate_of(c) is not None else -1),
+                                             -c.get("span", 0), c.get("id") or ""))[0]
+        files = list(dict.fromkeys(m.get("file") for m in best.get("members") or []))
+        r = rate_of(best)
+        cc = best.get("co_change") or {}
+        if r is None:
+            verdict = f"共变率判不了：{cc.get('reason') or '没有历史'}——先当「长得像」看"
+        elif r >= 0.5:
+            verdict = (f"共变 {round(r * 100)}%（{cc.get('commits_together')}/"
+                       f"{cc.get('commits_touching')} 次一起改）——真重复，该抽")
+        else:
+            verdict = (f"共变 {round(r * 100)}%——长得像但各走各的，"
+                       f"别硬抽（它俩不是同一件事）")
+        title = (f"{best.get('span')} 行逐字相同：{Path(files[0]).name}（同一文件里重复）"
+                 if len(files) == 1
+                 else f"{best.get('span')} 行逐字相同：{' ↔ '.join(Path(f).name for f in files[:2])}")
+        detail = "、".join(files[:2]) + "；" + verdict
+        if len(clones) > 1:
+            detail = f"共 {len(clones)} 簇，先看最该动的一处——" + detail
+        cands.append({
+            "kind": "clone",
+            "title": title,
+            "detail": detail,
+            "focus": {"type": "files", "files": files[:HEALTH_FOCUS_CAP]},
+        })
+
+    if open_cycles:
+        cyc = open_cycles[0]
+        pair = list(cyc.get("pair") or [])
+        mod_cycle = cyc.get("kind") == "cycle-module"
+        title = (f"板块环：{' ↔ '.join(pair)}" if mod_cycle
+                 else f"文件环：{len(pair)} 个文件互相可达")
+        if len(open_cycles) > 1:
+            title += f"（共 {len(open_cycles)} 处环）"
+        cuts = cyc.get("cut_candidates") or []
+        best_cut = min(cuts, key=lambda c: c.get("edges_removed", 0)) if cuts else None
+        if best_cut:
+            site = (best_cut.get("edges") or [{}])[0]
+            detail = (f"断点：{best_cut.get('direction')}"
+                      f"（{best_cut.get('edges_removed')} 条 import），"
+                      f"如 {site.get('file')}:{site.get('line')}")
+        else:
+            detail = "环会越缠越大：要么用回调/接口倒置断开，要么认领它并写清理由"
+        cands.append({
+            "kind": "cycle",
+            "title": title,
+            "detail": detail,
+            "focus": ({"type": "modules", "modules": pair[:HEALTH_FOCUS_CAP]} if mod_cycle
+                      else {"type": "files", "files": pair[:HEALTH_FOCUS_CAP]}),
+        })
+
+    if open_hubs:
+        hub = sorted(open_hubs, key=lambda s: -int(s.get("fan_in") or 0))[0]
+        cands.append({
+            "kind": "hub",
+            "title": f"{hub.get('file')} 被 {hub.get('fan_in')} 个文件直接引用",
+            "detail": "要么拆（谁该留在外面），要么认领并写清为什么它该是枢纽",
+            "focus": {"type": "files", "files": [hub.get("file")]},
+        })
+
+    cands.sort(key=lambda c: HEALTH_KINDS[c["kind"]]["rank"])
+    top = cands[:HEALTH_TOP]
+    for t in top:
+        t["label"] = HEALTH_KINDS[t["kind"]]["label"]
+        t["level"] = HEALTH_KINDS[t["kind"]]["level"]
+
+    # ---- 备注：这里只放"判不了"和审计异常（不是威胁清单，威胁在三个数字与三个点里）----
+    notes = []
+    if redline_unmeasured:
+        notes.append("架构方向没声明（没立红线）：红线那部分判不了——这里的 0 不是通过")
+    if rules.get("verdict") == "stale" and stale_bits:
+        notes.append("规则/认领空转：那段保护其实不存在——那部分判不了（不是通过）")
+    if not findings.get("analyzer_ran"):
+        notes.append("analyzer 没跑（--no-analyze）：没有第二双眼睛，这里空不代表无警告")
+    hist = findings.get("history") or {}
+    if not hist.get("available"):
+        notes.append(f"共变率算不了（{hist.get('reason') or '历史不可用'}）："
+                     f"重复簇只能看形状，分不出真假重复")
+    lab = findings.get("labels") or {}
+    if lab.get("unlabeled"):
+        notes.append(f"{len(lab['unlabeled'])}/{lab.get('total', 0)} 个板块还没写「各管什么」")
+    if lab.get("orphan_labels"):
+        notes.append(f"{len(lab['orphan_labels'])} 条标注指向已不存在的板块")
+    stats = findings.get("scan_stats") or {}
+    if stats and stats.get("read_only_verified") is False:
+        notes.append(f"⚠ 只读审计异常：目标仓被改动 {stats.get('target_writes')} 处")
+
+    return {"numbers": numbers, "top": top,
+            "candidates": len(cands), "shown": len(top), "dropped": len(cands) - len(top),
+            "notes": notes}
+
+
 # ---------- 主入口 ----------
 
 def git_head(repo: Path):
@@ -1522,6 +1752,9 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
         "changed_files": changed[:20],
         "read_only_verified": not changed,
     }
+    # 健康摘要放在最后算：它要读 labels / rules / history / scan_stats 这些"判得了没有"的字段，
+    # 少一个就会把"判不了"印成"没问题"（规则 20）。它只是派生视图，不进 diff。
+    findings["health"] = health_summary(findings)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     graph = {"repo": findings["repo"],
