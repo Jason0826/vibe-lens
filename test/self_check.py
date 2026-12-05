@@ -590,6 +590,19 @@ check("黄色候选（仅测试引用）点名到「哪个测试、第几行」"
       str(_ot))
 shutil.rmtree(_rref.parent, ignore_errors=True)
 
+# ---- 版本号与 CHANGELOG 对账（v0.1.1 起） ----
+# 版本号只有一个权威：代码里的 VERSION。CHANGELOG 顶部必须写同一个数——
+# 两处各写一遍、没人对账，就是"文档落后于代码"的入口（规则 27/6）。
+_ver = getattr(vibe_lens, "VERSION", None)
+check("扫描器带版本号（semver）",
+      isinstance(_ver, str) and re.fullmatch(r"\d+\.\d+\.\d+", _ver) is not None, repr(_ver))
+_changelog = ROOT / "CHANGELOG.md"
+_top = (re.search(r"^##[ \t]*\[?(\d+\.\d+\.\d+)\]?", _changelog.read_text(encoding="utf-8"), re.M)
+        if _changelog.is_file() else None)
+check("CHANGELOG 顶部版本与代码里的 VERSION 一致（防两处各写一遍）",
+      _top is not None and _top.group(1) == _ver,
+      f"changelog={_top.group(1) if _top else None} code={_ver}")
+
 # ---- 语义标注（板块"各管什么"）：标注库在 vibe-lens 自己这边，目标仓只读 ----
 # 断言重点不是"有个数字"，而是标注落在正确板块上、陈旧标注被点名、写标注不碰目标仓。
 LBL_TEXT = "夹具主逻辑与入口"

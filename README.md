@@ -7,6 +7,7 @@
 ## 用法
 
 ```powershell
+python src/vibe_lens.py --version                   # 版本号（与 CHANGELOG 顶部同一个数）
 python src/vibe_lens.py --repo <任意仓库路径>        # 产物 -> out/<仓库名>/
 python src/vibe_lens.py --repo <路径> --no-analyze   # 跳过 dart analyze（快）
 
@@ -264,9 +265,12 @@ python src/vibe_lens.py --repo <路径> --history-window 200
 ## 自检
 
 ```powershell
-python test/self_check.py    # 97 项断言 / 10.0 秒（2026-12-03 实测；含两个真建 git 仓的夹具）
+python src/vibe_lens.py --version   # vibe-lens 0.1.1（唯一权威在 src/vibe_lens.py 的 VERSION）
+python test/self_check.py    # 99 项断言 / 10.0 秒（2026-12-05 实测；含两个真建 git 仓的夹具）
 python test/mutate_check.py  # 测试的牙齿：七处变异必须全红 / 约 30–90 秒（随负载波动）
 ```
+
+版本账在 [CHANGELOG.md](CHANGELOG.md)；**版本号只在代码里声明一次**，CHANGELOG 顶部与它不一致会当场红。
 
 
 夹具里故意埋了 1 个孤儿、1 条传递死码链和 1 对克隆——**它们就是尺子上的刻度**：改了夹具必须同步改 self_check 的期望值（规则 45）。牙齿检查只动临时副本，真夹具一个字节不改；"自己写测试会不会故意让它通过"由它机器判定（详见 AGENTS.md §红先于绿）。工程纪律见 [AGENTS.md](AGENTS.md)。

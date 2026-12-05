@@ -1,0 +1,10 @@
+# 换行一律 LF。Windows 上 git 默认（core.autocrlf）会把工作树转成 CRLF，
+# 于是 Linux / CI / 别人 clone 拿到的可能是 CRLF —— shell 脚本会报 bad interpreter，
+# diff 也会满屏"改了但没改"。这一行把口径钉在仓库里，不依赖每个人的本地配置。
+* text=auto eol=lf
+
+# 二进制：别碰
+*.png binary
+*.jpg binary
+*.jar binary
+*.zip binary

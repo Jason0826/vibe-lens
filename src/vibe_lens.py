@@ -19,6 +19,10 @@ from collections import defaultdict, deque
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
+# 版本号只在这一处声明：CHANGELOG.md 顶部必须与它一致（self_check 会对账，
+# 防"代码一处、文档一处"的漂移，规则 6/27）。发版时改这里 + CHANGELOG + 打 tag。
+VERSION = "0.1.1"
+
 DIRECTIVE_RE = re.compile(r"^\s*(?:import|export|part)\s+['\"]([^'\"]+)['\"]", re.M)
 NAME_RE = re.compile(r"^name:\s*([^\s#]+)", re.M)
 SKIP_DIRS = {"build", ".dart_tool", "vendor", "node_modules", ".git", "windows", "linux", "macos", "web"}
@@ -1541,6 +1545,9 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
 
 def main():
     ap = argparse.ArgumentParser(description="vibe-lens 代码体检")
+    # --version 放在 --repo 之前：argparse 遇到它就立刻打印并退出，所以单独问版本不用给 --repo
+    ap.add_argument("--version", action="version", version=f"vibe-lens {VERSION}",
+                    help="打印版本号（与 CHANGELOG 顶部同一个数）")
     ap.add_argument("--repo", required=True, help="目标仓库路径（只读）")
     ap.add_argument("--no-analyze", action="store_true", help="跳过 dart analyze")
     ap.add_argument("--out", default=None, help="产物目录（默认 out/<仓库名>/）")

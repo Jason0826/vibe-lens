@@ -1,7 +1,7 @@
 # state.md — vibe-lens 接手须知
 
-> 最后核对：2026-12-03 22:05（HEAD 见 `git log -1`；本轮 = 死码点名，koi 的四轮清单清空）
-> 新会话第一句：**读 docs/state.md 的接手须知；koi 的反馈清单已全清，下一件从 README 候选池挑**
+> 最后核对：2026-12-05 21:45（HEAD 见 `git log -1`；已推到 GitHub，版本 **v0.1.1**）
+> 新会话第一句：**读 docs/state.md 的接手须知；下一件从 README 候选池挑（4 TS 产品级 / 5 健康摘要）**
 
 ## 现在到哪了
 
@@ -22,16 +22,19 @@
 
 ## 下一件（koi 的四轮反馈清单已全清：生成物打标 / `--diff` / 共变率 / 死码点名）
 
-1. **README 候选池 0：v0.1.1 快修包** —— 版本号 + CHANGELOG（能力已堆一大批，该给个版本坐实；顺带把"改名后的字段"过一遍）
-2. 之后二选一：**候选池 4 TS 产品级**（soulbridge 当狗粮，v1 验收线③的载体）或 **候选池 5 健康摘要**（打开 3 秒给三个数字 + 最该看的三个点）
-3. 挂账未做：`findings` 里 `dead_references` 只扫本包（跨包同名文件不查，已在输出里写明 scope）
+1. **候选池 4 TS 产品级** —— soulbridge 当狗粮，v1 验收线③的载体（最大的一件）
+2. **候选池 5 健康摘要** —— 打开 3 秒给三个数字 + 最该看的三个点（最小的一件，可以先做）
+3. 挂账未做：`findings.dead_references` 只扫本包（跨包同名文件不查，已在输出里写明 scope）；
+   **CI 没接**——`compileall + self_check` 在 Linux 上没实跑过，按"没跑过的不算数"，
+   接之前要先在 docker/act 里干跑一次，别往仓库里塞一个没验过的 workflow
 
 ## 判据与命令
 
 ```powershell
-python -m compileall -q src test      # 语法
-python test/self_check.py             # 97 项 / 10.0 秒（含两个真建 git 仓的夹具）
-python test/mutate_check.py           # 7 变异必须全红（活的判据看守，约 30–90 秒随负载）
+python src/vibe_lens.py --version      # vibe-lens 0.1.1（版本号只在代码里声明一次）
+python -m compileall -q src test       # 语法
+python test/self_check.py              # 99 项 / 10.0 秒（含两个真建 git 仓的夹具）
+python test/mutate_check.py            # 7 变异必须全红（活的判据看守，约 30–90 秒随负载）
 python src/vibe_lens.py --repo ..\koi --no-analyze
 python src/vibe_lens.py --repo ..\koi --no-analyze --diff out\koi\findings.json   # 和上一次比
 python src/vibe_lens.py --repo ..\koi --no-analyze --history-window 50            # 共变率看多长历史
