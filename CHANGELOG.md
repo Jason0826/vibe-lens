@@ -3,6 +3,44 @@
 > 给人读的版本账。**版本号只有一个权威**：`src/vibe_lens.py` 的 `VERSION`；
 > 本文件顶部必须与它一致——`test/self_check.py` 每次都会对账，两处各写一遍会当场红。
 
+## [0.4.0] — 2026-12-06
+
+**包外依赖者接线**（候选池 4 收口第一刀）。改一个共享模块，原来答不出"会波及哪些根脚本"——
+因为根 `scripts/*.mjs` 不在任何包内，只被报了个数。这一版把它们**接进图**：只当依赖者，
+不判它自己的死活。
+
+### 新增
+
+- **包外依赖者进图**（`outside_dependents` 一处口径）：不在任何包内、但沿 import 能走到产品代码的
+  源文件，印成节点（`status="outside"`，紫色）与边；它们 import 共享模块时，枢纽扇入、
+  反查波及面、图上连线都跟着算上。soulbridge 实测：包外 117 个 → **12 个接进图**（9 个根脚本
+  + 3 个 `_scratch` 实验），其中 9 个直接 import `packages/core/src/*`。
+- **不判死活**：包外文件没有 import 它是正常的（脚本由命令行点名），所以它们不进
+  `orphans` / `transitive_dead` / `test_only`，也不进 `totals.source_files`。
+  报告里带 `outside.dead_judged: false` 与"为什么"。
+- **反查跟着走**：`--trace` 与沙盘反查都能回答"改 `sqlite.ts` 会碰到 `scripts/book-qa.mjs`"，
+  并且把包外依赖者与"包内 tool/bin 脚本"分开报（一个在图上、一个不在图上）。
+
+### 形状变更（`SCHEMA_VERSION` 3 → 4）
+
+- 新增 `findings.outside`：`total` / `connected` / `unconnected` / `dead_judged` / `why`
+- graph 节点多一种 `status="outside"`；`search` 索引带 `outside` 数与 `outside_files`
+- **`scan_stats.outside_packages(_files)` 退场**（同一个数现在归 `findings.outside` 一处）
+- 旧产物（v3）与 v4 **直接拒比**：形状变了，重扫两次再比
+
+### 工程
+
+- 自检 **130 → 140 项**（新增 10 条：包外依赖者进图 / 自成一体只报数 / 脚本的叶子帮手不进图 /
+  **图上没有悬空边** / **`files` 清单 = 图上节点** / 边真的接上 / 不判死活且不进包内文件数 /
+  反查顺着包外边往上走 / 沙盘与命令行同一份口径 / 摘要备注说清"接了几个"）
+- **无头截图抓到一个真 bug**：边指向了不在图里的节点（脚本的叶子帮手），cytoscape 整页崩
+  （`Can not create edge … with nonexistent target`）。改成"边只留两端都有节点的"，
+  并把它变成常驻断言——这类错误判据全绿、插件语法门也绿，只有真跑一遍页面才看得见。
+- 夹具 `fixture-ts` 加三个根脚本：`scripts/inspect.ts`（依赖产品代码 + 一个叶子帮手）、
+  `scripts/helper.ts`（叶子，不该进图）、`scripts/loose.mjs`（只依赖 `node:fs`，不该进图）
+- 变异看守 7/7（判据核心未动）；koi 数字与上一版逐项相同（2026-12-06 23:46 同树对照：124 文件 /
+  待处理 6 / 生成物枢纽扇入 46——**这是 koi 自己的提交带来的漂移**，旧版脚本在同树跑出同样的数）
+
 ## [0.3.0] — 2026-12-06
 
 **TS/JS 成为第一门产品级语言**（候选池 4）。加语言不是加判据：死活 / 克隆 / 环 / 规则 /

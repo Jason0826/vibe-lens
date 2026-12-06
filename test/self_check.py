@@ -139,14 +139,14 @@ check("TS：死码三态各就各位（孤儿 2 / 传递死码 1 / 仅测试引�
 check("TS：克隆检测照旧（dup_a ↔ dup_b，8 行跨文件）",
       len([c for c in f_ts["clones_human"] if c["cross_file"]]) == 1,
       str([(c["id"], c["span"]) for c in f_ts["clones_human"]]))
-check("TS：板块 = 目录，小目录（lib/、generated/）收拢进 src",
-      [m["module"] for m in f_ts["modules"]] == ["packages/app/src", "packages/core/src"],
+check("TS：板块 = 目录，小目录（lib/、generated/）收拢进 src；包外脚本自成 scripts 板块",
+      [m["module"] for m in f_ts["modules"]] == ["packages/app/src", "packages/core/src", "scripts"],
       str([m["module"] for m in f_ts["modules"]]))
 check("TS：生成物打标同一把尺子（路径里带 /generated/）",
       f_ts["generated_files"] == ["packages/app/src/generated/gen_contract.ts"],
       str(f_ts["generated_files"]))
 check("TS：只读审计把 .ts 与 package.json 也算进指纹（否则「写 0 字节」是空头支票）",
-      f_ts["scan_stats"]["files_fingerprinted"] == 18 and f_ts["scan_stats"]["read_only_verified"],
+      f_ts["scan_stats"]["files_fingerprinted"] == 21 and f_ts["scan_stats"]["read_only_verified"],
       str(f_ts["scan_stats"]))
 _th = f_ts.get("health") or {}
 _tnum = {n.get("key"): n for n in _th.get("numbers") or []}
@@ -161,6 +161,48 @@ check("TS：反查也是同一套（命中 + 受影响测试）",
       and vibe_lens.trace_query(_ts_fix, "ONLY_TESTS")["impact"]["tests"]
       == ["packages/app/test/app.test.ts"],
       str(vibe_lens.trace_query(_ts_fix, "ONLY_TESTS")["impact"]))
+
+# ---- 包外依赖者接线（TS 第二刀）：根 scripts/ 里的脚本 import 了产品代码，就得在图里 ----
+# 痛点：soulbridge 根 scripts/*.mjs 有 55 个、包外共 117 个，以前只报数不进图——
+# 改一个共享模块，看不出会波及哪些脚本。四条边界都钉死：
+#   ① 依赖产品代码的包外文件进图（status=outside，板块=目录）；② 它→产品的边真的在；
+#   ③ 它自己的死活**不判**（脚本常由命令行点名，没有 import 它是正常的），也不进包内文件数；
+#   ④ 反查能顺着这条边往上走（改 util.ts 要能问到 scripts/inspect.ts）。
+_ts_nodes = {n["id"]: n for n in _ts_graph["nodes"]}
+_ts_search = f_ts.get("search") or {}
+_out = f_ts.get("outside") or {}
+check("TS 包外：依赖产品代码的脚本进图（status=outside、板块=目录）",
+      (_ts_nodes.get("scripts/inspect.ts") or {}).get("status") == "outside"
+      and (_ts_nodes.get("scripts/inspect.ts") or {}).get("module") == "scripts",
+      str(_ts_nodes.get("scripts/inspect.ts")))
+check("TS 包外：自成一体（不 import 产品代码）只报数、不进图",
+      "scripts/loose.mjs" not in _ts_nodes
+      and (_out.get("total"), _out.get("connected"), _out.get("unconnected")) == (3, 1, 2),
+      f"outside={_out} node_ids={sorted(_ts_nodes)[-3:]}")
+check("TS 包外：脚本的叶子帮手（自己不 import 产品代码）不进图",
+      "scripts/helper.ts" not in _ts_nodes, str(sorted(_ts_nodes)))
+_dangling = [(e["source"], e["target"]) for e in _ts_graph["edges"]
+             if e["source"] not in _ts_nodes or e["target"] not in _ts_nodes]
+check("TS 包外：图上没有悬空边（边两端都必须是节点——否则沙盘整页崩，2026-12-06 真踩过）",
+      not _dangling, str(_dangling[:3]))
+check("TS 包外：files 清单 = 图上的节点（一个不多一个不少，对比与图不能各说一套）",
+      set(f_ts.get("files") or []) == set(_ts_nodes),
+      f"only_files={sorted(set(f_ts.get('files') or []) - set(_ts_nodes))} "
+      f"only_nodes={sorted(set(_ts_nodes) - set(f_ts.get('files') or []))}")
+check("TS 包外：边真的接上了（scripts/inspect.ts → packages/app/src/index.ts）",
+      ("scripts/inspect.ts", "packages/app/src/index.ts") in _ts_edges)
+check("TS 包外：不当死码、不进包内文件数（只算依赖者，不判它自己的死活）",
+      "scripts/inspect.ts" not in (f_ts.get("orphans") or []) + (f_ts.get("test_only") or [])
+      + [d.get("file") for d in (f_ts.get("transitive_dead") or [])]
+      and _tt.get("source_files") == 14,
+      f"orphans={f_ts.get('orphans')} test_only={f_ts.get('test_only')} source_files={_tt.get('source_files')}")
+check("TS 包外：反查能顺着这条边往上走（改 util.ts 会波及 scripts/inspect.ts）",
+      "scripts/inspect.ts" in vibe_lens.trace_query(_ts_fix, "helper")["impact"]["files"],
+      str(vibe_lens.trace_query(_ts_fix, "helper")["impact"]))
+check("TS 包外：沙盘反查与命令行同一份口径（页面也知道哪些是包外依赖者）",
+      _ts_search.get("outside") == 1, str(_ts_search))
+check("TS 包外：摘要备注说清「接了几个、没接几个」（空样本不是判决）",
+      any("包外" in n for n in _th.get("notes") or []), str(_th.get("notes")))
 # 多语言仓（README 承诺的"统一模型 + 分区同图"）：两门语言的包放进同一个仓，判据共用一份图。
 _mix = Path(tempfile.mkdtemp()) / "mixedrepo"
 shutil.copytree(FIXTURE, _mix / "dartpkg")

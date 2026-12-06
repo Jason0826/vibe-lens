@@ -11,6 +11,8 @@
   ⑤ 8 行逐字克隆一对（跨文件）
   ⑥ 干扰项：node_modules/ 与 dist/ 里也有 .ts，必须不被数进来
   ⑦ 生成物目录（src/generated/）参与打标（判据与 Dart 同一把尺子）
+  ⑧ 包外依赖者：根 scripts/inspect.ts 依赖产品代码（进图，status=outside），
+     scripts/loose.mjs 只依赖 node: 内置模块（不进图，只报数）
 
 用法: python testdata/gen_fixture_ts.py
 """
@@ -82,6 +84,21 @@ def main():
     # 干扰项：扫进来就是错
     write("packages/app/node_modules/pinned/index.ts", "export const inNodeModules = 0;\n")
     write("packages/app/dist/index.ts", "export const inDist = 0;\n")
+
+    # ---- 包外脚本（TS 第二刀）----
+    # 根 scripts/ 不是包（根 package.json 没有 src/），但它们是**依赖者**：import 了产品代码
+    # 就必须进图，否则"改一个共享模块会波及哪些脚本"答不出来（soulbridge 有 55 个这样的脚本）。
+    #   inspect.ts 依赖 app 的入口（util ← index ← inspect，两跳，验传递），另外 import 一个
+    #   叶子帮手 helper.ts（它自己不 import 产品代码）——叶子帮手不进图，且不许留下悬空边
+    #   loose.mjs 只依赖 node: 内置模块 → 自成一体，不许进图，只报数
+    write("scripts/inspect.ts",
+          "import { app } from '../packages/app/src/index.ts';\n"
+          "import { helper } from './helper.ts';\n"
+          "export const seen = app + helper;\n")
+    write("scripts/helper.ts", "export const helper = 42;\n")
+    write("scripts/loose.mjs",
+          "import { readFileSync } from 'node:fs';\n"
+          "export const loose = readFileSync;\n")
 
     # ---- core ----
     write("packages/core/src/index.ts", (

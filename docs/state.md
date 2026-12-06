@@ -1,17 +1,17 @@
 # state.md — vibe-lens 接手须知
 
-> 最后核对：2026-12-06 13:55 · **v0.3.0**（TS/JS 第一门产品级语言；门禁数字都是本机实测，见 §基线）
+> 最后核对：2026-12-06 23:50 · **v0.4.0**（包外依赖者接线：包外脚本进图，只当依赖者；门禁数字都是本机实测，见 §基线）
 
 ## 新会话怎么开工（先读这三段，其余按需）
 
 1. **先读 `AGENTS.md`**（steering file：Dev profile / 红先于绿 / 高风险文件 / 定义单点清单）
 2. 再读本文件 §现在到哪了 + §下一件；细节不够再翻 `README.md`（产品方向）与 `CHANGELOG.md`（版本账）
-3. 手上这条建议先做：**候选池 5 健康摘要**（小、用户立刻有感，见 §下一件）
+3. 手上这条建议先做：**TS 的独立眼线 `tsc --noEmit`**（池 4 收口最后一刀，见 §下一件 ①）
 
 第一句可以直接粘：
 
 ```
-读 vibe-lens 的 AGENTS.md 和 docs/state.md，从「候选池 5 健康摘要」开始做。
+读 vibe-lens 的 AGENTS.md 和 docs/state.md，从「TS 的独立眼线 tsc --noEmit」开始做。
 先写会红的断言再做实现；改完跑 merge-gate（compileall + self_check + mutate_check + koi 回归）。
 ```
 
@@ -22,6 +22,14 @@
 - **一个表示**：同一件事只留一处表示，引入新表示时旧表示同一次退场
 
 ## 现在到哪了
+
+**v0.4.0（2026-12-06）**：**包外依赖者接线**（池 4 收口第一刀）。以前包外源文件（npm 仓根 `scripts/*.mjs`）
+只报数不进图，于是"改一个共享模块会波及哪些根脚本"答不出来。现在：**沿 import 能走到产品代码的
+包外文件进图**（节点 `status="outside"`，紫色），只当依赖者——枢纽扇入、反查波及面、图上连线都跟着算；
+它们自己的死活**不判**（脚本由命令行点名，没有 import 它是正常的），也不进 `totals.source_files`。
+`findings.outside` 报 total/connected/unconnected + `dead_judged: false` + 原因（`scan_stats.outside_packages`
+退场，一处一个表示）；`SCHEMA_VERSION` 3→4（旧产物拒比）。soulbridge 实测：包外 117 → **12 个接进图**
+（9 根脚本 + 3 `_scratch`），`--trace sqlite` 的波及面 23 → **33**。自检 130 → **140 项**；koi 同树对照数字逐项相同。
 
 **v0.3.0（2026-12-06）**：**TS/JS 成为第一门产品级语言**（池 4）。加语言不是加判据——死活 / 克隆 /
 环 / 规则 / 反查 / 摘要全都只吃「文件 + 边」，所以这一版只加了**语言探测器**（`DETECTORS` 一处声明：
@@ -58,30 +66,28 @@ tag `v0.1.1`。
 生成物不是人工枢纽（A1 认领仍生效）· koi 6 个克隆簇里 4 个是"长得像"不是重复 · 那个黄色候选
 `category_browse_page.dart` 有 6 处点名、是活代码。
 
-## 下一件（池 4 已落地；TS 的第二刀按真实痛点排）
+## 下一件（池 4 已落两刀；剩下的按真实痛点排）
 
-1. **TS 的第二刀**（池 4 的收口，不是新方向）：
-   - **包外源文件**：npm 仓根 `scripts/*.mjs`（soulbridge 有 117 个）现在只报数不分析——
-     它们是"依赖者"，不接进来，改一个共享模块看不出会波及哪些脚本（与 koi 那条
-     "反向图必须覆盖 tool/bin"同源）；
-   - **TS 的独立眼线**：`tsc --noEmit` 等价于 `dart analyze`（要定"运行失败/超时/没装"三种说法）；
-   - CommonJS 动态 `require(path.join(...))` 解析不了（已写进诚实条款，先不追）
-2. **候选池 6 趋势对比**：比上次多了什么少了什么（`--diff` 已有底子，差"把差异说成人话"）
+1. **TS 的独立眼线**：`tsc --noEmit` 等价于 `dart analyze`——要定"运行失败 / 超时 / 没装"三种说法
+   （koi 那边 analyzer 的写法在 `Detector.analyze` + `analyzer_note` 里，TS 这门补上同一套）。
+2. **候选池 6 趋势对比**：比上次多了什么少了什么（`--diff` 已有底子，差"把差异说成人话"）。
 3. **候选池 4 的验收线**：v1 ③"TS 同档"现在能拿 soulbridge 逐项比对（koi 有的能力它都有，
-   只差 analyzer 眼线）——要不要把它写成 `v1-status` 式的一条检查，等你说
-4. 挂账未做：`dead_references` 只扫本包（跨包同名不查，输出里已写 scope）；**CI 没接**——
+   连包外依赖者这条也同源了；只差 analyzer 眼线）——要不要写成 `v1-status` 式的一条检查，等你说。
+4. CommonJS 动态 `require(path.join(...))` 解析不了（已写进诚实条款，先不追）。
+5. 挂账未做：`dead_references` 只扫本包（跨包同名不查，输出里已写 scope）；**CI 没接**——
    `compileall + self_check` 在 Linux 上没实跑过，按"没跑过的不算数"，
-   接之前要先在 docker/act 里干跑一次，别往仓库里塞一个没验过的 workflow
+   接之前要先在 docker/act 里干跑一次，别往仓库里塞一个没验过的 workflow。
 
 ## 判据与命令
 
 ```powershell
-python src/vibe_lens.py --version      # vibe-lens 0.3.0（版本号只在代码里声明一次）
+python src/vibe_lens.py --version      # vibe-lens 0.4.0（版本号只在代码里声明一次）
 python -m compileall -q src test       # 语法
-python test/self_check.py              # 130 项 / 12.7–14.4 秒（含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具）
+python test/self_check.py              # 140 项 / 13–15 秒（含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具）
 python test/mutate_check.py            # 7 变异必须全红（活的判据看守，约 30–115 秒随负载）
-python src/vibe_lens.py --repo ..\koi --no-analyze          # Dart：122 文件（2026-12-06 13:51）
-python src/vibe_lens.py --repo ..\soulbridge --no-analyze   # TS：37 源文件 / 5 板块
+python src/vibe_lens.py --repo ..\koi --no-analyze          # Dart：124 文件（2026-12-06 23:46）
+python src/vibe_lens.py --repo ..\soulbridge --no-analyze   # TS：37 源文件 / 7 板块 / 包外 12 接进图
+python src/vibe_lens.py --repo ..\soulbridge --trace sqlite # 反查：波及面里带包外脚本
 python src/vibe_lens.py --repo ..\koi --no-analyze --diff out\koi\findings.json   # 和上一次比
 python src/vibe_lens.py --repo ..\koi --no-analyze --history-window 50            # 共变率看多长历史
 ```
@@ -91,22 +97,27 @@ python src/vibe_lens.py --repo ..\koi --no-analyze --history-window 50          
 
 ## 基线（带取数时刻，会漂——**引用前先重扫**）
 
-2026-12-06 13:51 扫 koi（HEAD `4640b27`）：**122 源文件 / 0 孤儿 / 0 传递死码 / 1 仅测试引用
+2026-12-06 23:46 扫 koi（HEAD `3cfaa74`）：**124 源文件 / 0 孤儿 / 0 传递死码 / 1 仅测试引用
 （`engine_command.dart`，名字还出现在 `test/engine_command_check.dart:12`）/
 5 人工克隆簇（一起改 2 + 各自演进 3）+ 1 生成物簇 / 生成物文件 2 个 / 17 板块（职责标注 16/17，
-未标注 `ui/lib/src/core/runtimes`）/ 结构标识 待处理 4 + 已认领 4 + **空洞认领 1（A4：`koi_client.dart`
-扇入已掉到 10 以下）** / verdict **stale** / 2 条红线 0 违规 / 只读审计 **355 文件指纹** /
-包外源文件 **89** 个未分析（`contract/tools/*.mjs`、`gates/*.mjs` 等，已报数）/ 沙盘内嵌 1.1 MB**。
-扫描耗时 **17.2 秒**（12-03 是 3.0 秒、12-05 23:15 是 4.1 秒：随负载与 `git log -L` 缓存浮动）。
-**健康摘要**：死码 1 · 重复 5 簇（一起改 2 / 各走各的 3）· 结构 4 处（红线 0 / 环 3 / 枢纽 1）；
-三个点 = 空转的认领 A4 → `engine_command.dart` 死码 → `local_stack.dart` 9 行重复（共变 50%）。
-**12-05 23:15 → 12-06 13:51 的差（118→122 文件、待处理 3→4、扇入 43→44）来自 koi 自己的提交**
-（另一个会话在改），不是这次加语言造成的——同一棵树上用旧版脚本并跑，数字逐项相同。
+未标注 `ui/lib/src/core/runtimes`）/ 结构标识 待处理 6（4 板块环 + 1 文件环 + 1 枢纽
+`plugin_loader` 扇入 10）+ 已认领 4 + **空洞认领 1（A4：`koi_client.dart` 扇入已掉到 10 以下）**
+/ verdict **stale** / 2 条红线 0 违规 / 只读审计 **359 文件指纹** /
+包外源文件 **89**：**0 个接进图**（这些 `.mjs` 不 import Dart，接线口径是"依赖产品代码"）、
+89 个自成一体 / 沙盘内嵌 1.1 MB**。扫描耗时约 **19 秒**（12-03 是 3.0 秒、12-05 是 4.1 秒：
+随负载与 `git log -L` 缓存浮动）。**健康摘要**：死码 1 · 重复 5 簇（一起改 2 / 各走各的 3）·
+结构 6 处（红线 0 / 环 5 / 枢纽 1）；三个点 = 空转的认领 A4 → `engine_command.dart` 死码 →
+`local_stack.dart` 9 行重复（共变 50%）。
+**12-06 13:51 → 23:46 的差（122→124 文件、待处理 4→6、生成物枢纽扇入 44→46）来自 koi 自己的提交**
+（另一个会话在改），不是这次改的——同一棵树上用上一版脚本并跑，数字逐项相同。
 
-**TS 狗粮（2026-12-06 13:48，soulbridge）**：37 源文件（`packages/{core,cli}/src`）/ 5 板块 /
-1 仅测试引用（`packages/core/src/affect/rules.ts`——确实只有测试在用）/ 3 克隆簇（一起改 0）/
-2 个板块环（core/src ↔ affect、core/src ↔ storage）+ 1 个枢纽（`types.ts` 扇入 16）/
-117 个包外文件未分析（根 `scripts/`、`_scratch/` 等，已报数）/ `verdict` 未声明（还没立红线）。
+**TS 狗粮（2026-12-06 23:43，soulbridge，head `8a8b00c`）**：37 源文件（`packages/{core,cli}/src`）/
+**7 板块**（多出 `scripts` 与 `_scratch`：包外依赖者）/ 1 仅测试引用（`packages/core/src/affect/rules.ts`
+——确实只有测试在用）/ 3 克隆簇（一起改 0）/ 2 个板块环（core/src ↔ affect、core/src ↔ storage）+
+**3 个枢纽**（`types.ts` 16、`index.ts` 11、`sqlite.ts` 10——后两个是根脚本把它们顶过 10 的阈值）/
+包外 **117**：**12 个接进图**（9 根 `scripts/*.mjs` + 3 `_scratch` 实验）、105 个自成一体 /
+`--trace sqlite` 的波及面 23 → **33** 个文件（多出的 10 个是包外脚本，报里单列一行）/
+`verdict` 未声明（还没立红线）。
 
 两个"该谁处理"的活口，新会话可直接接着做（都属于 koi 侧，不是 vibe-lens 的 bug）：
 

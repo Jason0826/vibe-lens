@@ -129,6 +129,7 @@
   <span class="dot" style="background:#3b6ea5"></span>活
   <span class="dot" style="background:#e5534b"></span>死码候选
   <span class="dot" style="background:#d8a834"></span>仅测试引用
+  <span class="dot" style="background:#8b5cf6"></span>包外依赖者（根 scripts/ 这类，只算"谁依赖产品代码"，不判死活）
   <span class="dot" style="background:transparent;border:2px solid #f59e0b;width:6px;height:6px"></span><b>橙圈 = 参与克隆</b>（可与死码叠加：红点+橙圈 = 既死又在被抄）· 框=板块 · 线=import（**默认只画聚焦节点的线**，点「连线：聚焦」可全开）
 </div>
 <script>
@@ -216,7 +217,7 @@ const cy = cytoscape({ container: document.getElementById("map"),
   wheelSensitivity:0.2,
   style:[
     { selector:"node", style:{
-      "background-color":(n)=>n.data("mod")?"#0e1a2e":(n.data("status")==="entry"?"#34d399":n.data("status")==="orphan"?"#ef4444":n.data("status")==="dead"?"#fb923c":n.data("status")==="testonly"?"#d8a834":"#4a7dbd"),
+      "background-color":(n)=>n.data("mod")?"#0e1a2e":(n.data("status")==="entry"?"#34d399":n.data("status")==="orphan"?"#ef4444":n.data("status")==="dead"?"#fb923c":n.data("status")==="testonly"?"#d8a834":n.data("status")==="outside"?"#8b5cf6":"#4a7dbd"),
       "background-opacity":0.95,
       width:(n)=>n.data("mod")?1:Math.max(16,Math.min(34,Math.sqrt(n.data("lines"))*2.3)),
       height:(n)=>n.data("mod")?1:Math.max(16,Math.min(34,Math.sqrt(n.data("lines"))*2.3)),
@@ -253,7 +254,7 @@ let pulseOn = false;
 setInterval(()=>{ pulseOn=!pulseOn;
   cy.nodes("[clone]").forEach(n=>n.style("border-width", pulseOn?4:2.5)); }, 900);
 
-const STATUS_CN = { entry:"入口 main", ok:"活代码", orphan:"零引用孤儿", dead:"传递死码", testonly:"仅测试引用" };
+const STATUS_CN = { entry:"入口 main", ok:"活代码", orphan:"零引用孤儿", dead:"传递死码", testonly:"仅测试引用", outside:"包外依赖者（不判死活）" };
 const infoBox = document.getElementById("info"), infoBody = document.getElementById("info-body");
 function showInfo(html){ infoBody.innerHTML = html; infoBox.style.display = "block"; }
 function copyAgent(txt, btn){
@@ -271,6 +272,8 @@ function kickoffBrief(){
   const L = [];
   L.push(`【项目开工简报 · ${name}】由 vibe-lens 静态体检生成（import 图可达性 + ≥8 行逐字克隆检测）。候选制：只指认现场，判定权在你；动每一处前先确认，反射/动态入口要人工排除。`);
   L.push(`规模：${t.source_files} 个源文件（${(F.languages || []).join(", ") || "?"}），入口可达 ${t.reachable_from_main}` + (t.test_only ? `，仅测试引用 ${t.test_only}` : "") + "。");
+  const out = F.outside || {};
+  if (out.total) L.push(`包外源文件 ${out.total} 个：${out.connected || 0} 个依赖本仓产品代码（已接进图、只当依赖者，查"改上游会波及哪个脚本"用它们）` + (out.unconnected ? `；${out.unconnected} 个自成一体（改了产品代码也波及不到）` : "") + "。");
   const coTxt = c => {
     const cc = c.co_change || {};
     if (cc.rate == null) return "（共变率无样本）";
@@ -403,6 +406,7 @@ function openKickoff(){
 }
 if (location.hash === "#showkickoff") setTimeout(openKickoff, 400);
 function agentForNode(d, cloneInfo){
+  if (d.status === "outside") return AG(`项目里 ${d.full} 在包外（不属于任何包：根 scripts/、工具脚本这类），但它 import 了产品代码——改上游会波及它。它自己的死活不判（脚本常由命令行点名，没有 import 它是正常的）。请确认它依赖的那条链是不是该这么依赖；要是它该搬进某个包（比如成了库的一部分），告诉我并给出它该在哪个包的 src/ 下。`);
   if (d.status === "orphan") return AG(`项目里 ${d.full} 没有任何文件引用它（零引用孤儿）。请确认它是不是被迭代掉的旧代码：是就删除它；若还有用，告诉我它本该被谁引用，并接上引用。`);
   if (d.status === "dead") return AG(`项目里 ${d.full} 只被已经死掉的代码引用（传递死码）。请顺着引用链确认后把这条死链一并删除；若它其实是入口（反射/字符串路由），告诉我并做标注。`);
   if (d.status === "testonly") return AG(`项目里 ${d.full} 只有测试文件引用它（仅测试引用，黄色候选）。请确认生产代码是否本该用到它：是就接上调用并补一条回归；不是就把它和它的测试一起退役。`);
@@ -751,6 +755,8 @@ function runReverse(rawKw) {
   ((SRC && SRC.edge_list) || []).forEach(e => { (byTarget[e[1]] = byTarget[e[1]] || []).push(e[0]); });
   const testSet = new Set((SRC && SRC.test_files) || []);
   const sideSet = new Set((SRC && SRC.side_files) || []);
+  // 包外依赖者（根 scripts/ 这类）：图上有节点，但只算"谁依赖产品代码"，不判它自己的死活
+  const outsideSet = new Set((SRC && SRC.outside_files) || []);
   // 闭包从**全部命中**出发（不是只列出的前 5 个）。注意与命令行口径一致的一点：
   // 一个命中文件如果被另一个命中文件 import，它也算"波及"（命令行就是这么算的）——
   // 所以这里不排除种子，只排除"自己"。
@@ -762,8 +768,10 @@ function runReverse(rawKw) {
   }
   const impactAll = [...reach];
   const tests = impactAll.filter(x => testSet.has(x));
-  const impactSide = impactAll.filter(x => sideSet.has(x));          // 脚本：只计数（图上没有节点）
-  const impact = impactAll.filter(x => !testSet.has(x) && !sideSet.has(x)); // lib：画在图上
+  const impactSide = impactAll.filter(x => sideSet.has(x));          // 包内脚本：只计数（图上没有节点）
+  const impactOutside = impactAll.filter(x => outsideSet.has(x));    // 包外依赖者：图上有节点，不判死活
+  const impactLib = impactAll.filter(x => !testSet.has(x) && !sideSet.has(x) && !outsideSet.has(x));
+  const impact = impactLib.concat(impactOutside);
   cy.elements().removeClass("focusN focusE impN impE").addClass("dimmed");
   const hitNodes = cy.nodes().filter(n => seed.has(n.id()));
   const impNodes = cy.nodes().filter(n => impact.indexOf(n.id()) !== -1);
@@ -782,10 +790,10 @@ function runReverse(rawKw) {
     <div class="row">命中 ${hits.length} 个文件${hits.length > top.length ? `（列前 ${top.length}，余 ${hits.length - top.length} 个被舍）` : ""}
       <span class="dim2">· 亮的是命中，半亮的是被波及</span></div>
     <div class="dim2">${hitLines}</div>
-    <div class="row">改了它们会碰到 ${impact.length + impactSide.length} 个文件（反向 import 闭包，含传递${impactSide.length ? `；其中 ${impactSide.length} 个是 tool/bin 脚本，不在图上` : ""}）</div>
+    <div class="row">改了它们会碰到 ${impact.length + impactSide.length} 个文件（反向 import 闭包，含传递${impactSide.length ? `；其中 ${impactSide.length} 个是 tool/bin 脚本，不在图上` : ""}${impactOutside.length ? `；另有 ${impactOutside.length} 个包外依赖者（紫）——只依赖产品代码，不判死活` : ""}）</div>
     <div class="row">会被波及的测试 ${tests.length} 个</div>
     <div class="dim2">${testLines}</div>
-    ${AG(`项目里「${kwRaw}」落在 ${top.map(h => h.f).join("、")}；改这几个文件会波及 ${impact.length} 个文件、${tests.length} 个测试。请先确认这条链对不对，再动手；动手前告诉我你要改哪一处、会影响谁。`)}`);
+    ${AG(`项目里「${kwRaw}」落在 ${top.map(h => h.f).join("、")}；改这几个文件会波及 ${impactLib.length} 个产品文件、${tests.length} 个测试${impactOutside.length ? `、${impactOutside.length} 个包外脚本` : ""}。请先确认这条链对不对，再动手；动手前告诉我你要改哪一处、会影响谁。`)}`);
 }
 let qTimer = null;
 QEL.addEventListener("input", () => { clearTimeout(qTimer); qTimer = setTimeout(() => runReverse(QEL.value), 250); });
@@ -818,9 +826,10 @@ document.getElementById("rail").addEventListener("click", () => { if (currentVie
 const modOf = {}, modStat = {};
 G.nodes.forEach(n => {
   modOf[n.id] = n.module;
-  const s = modStat[n.module] = modStat[n.module] || { dead: 0, testonly: 0, ok: 0 };
+  const s = modStat[n.module] = modStat[n.module] || { dead: 0, testonly: 0, ok: 0, outside: 0 };
   if (n.status === "orphan" || n.status === "dead") s.dead++;
   else if (n.status === "testonly") s.testonly++;
+  else if (n.status === "outside") s.outside++;
   else s.ok++;
 });
 const agg = {};
@@ -916,7 +925,7 @@ modCy.on("tap", "node", e => {
     .removeClass("dimmed").addClass("focusE");
   cy.fit(kids, 120);
   showInfo(`<h3>板块 ${modLabel(key)}</h3>
-    <div class="row">${(modStat[key] || {}).ok || 0} 个活文件 · ${(modStat[key] || {}).dead || 0} 个死码候选 · ${(modStat[key] || {}).testonly || 0} 个仅测试引用</div>
+    <div class="row">${(modStat[key] || {}).ok || 0} 个活文件 · ${(modStat[key] || {}).dead || 0} 个死码候选 · ${(modStat[key] || {}).testonly || 0} 个仅测试引用${(modStat[key] || {}).outside ? ` · ${modStat[key].outside} 个包外依赖者（不判死活）` : ""}</div>
     <div class="dim2">${key}</div>
     <div class="dim2">职责：${LB[key] ? LB[key].text : "未标注（用 --set-label 写一句）"}</div>`);
 });

@@ -21,7 +21,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # 版本号只在这一处声明：CHANGELOG.md 顶部必须与它一致（self_check 会对账，
 # 防"代码一处、文档一处"的漂移，规则 6/27）。发版时改这里 + CHANGELOG + 打 tag。
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 DIRECTIVE_RE = re.compile(r"^\s*(?:import|export|part)\s+['\"]([^'\"]+)['\"]", re.M)
 NAME_RE = re.compile(r"^name:\s*([^\s#]+)", re.M)
@@ -266,6 +266,66 @@ def root_script_hints(repo: Path):
         out.extend((repo / h).resolve() for h in ROOT_SCRIPT_PATH_RE.findall(str(v)))
     return out
 
+
+def analyzed_packages(pkg_defs):
+    """真正会产生分析的包：有源码根、且源码根里有源文件（与 scan_package 同一个口径）。
+    包外文件的「包内」边界就按这个算：根 package.json 没有 src/ 时它不算包，
+    它下面的 scripts/ 就是包外（soulbridge 的 55 个根脚本就是这么来的）。"""
+    return [(p, n, d) for p, n, d in pkg_defs if d.files(p / d.source_dir)]
+
+
+def outside_source_files(repo, pkg_roots):
+    """不在任何（真扫过的）包内的源文件。"""
+    return [f for f in all_source_files(repo) if not any(f.is_relative_to(r) for r in pkg_roots)]
+
+
+def outside_dependents(repo, outside, fileset, registry):
+    """包外源文件里「依赖本仓产品代码」的那些：印成边、进图，**只当依赖者**。
+
+    口径只有这一处（规则 6）：
+      · 依赖者 = 沿 import 走能走到任何一个包内源文件（直接或传递）；
+      · 走不到的 → 不进图（改了产品代码也波及不到它），但**报数**，不假装扫过（规则 18/20）；
+      · 它自己的死活**不判**：包外脚本多半由命令行点名（node scripts/x.mjs），没有 import 它是正常的，
+        把它报成孤儿就是假死码（与"按根 scripts 点名认入口"同一个道理）。
+
+    返回 {"files": {绝对路径: 行数}, "edges": [(a, b)], "total": 包外文件总数}。
+    """
+    rel = lambda p: rel_repo(p, repo)
+    outside_set = set(outside)
+    edges, inbound, lines = {f: set() for f in outside}, defaultdict(set), {}
+    for f in outside:
+        det = detector_for(rel(f))
+        if det is None:
+            continue
+        try:
+            text = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        lines[f] = len(text.splitlines())
+        for spec, _line in det.imports(text):
+            t = det.resolve(f, spec, repo, repo.name, registry)
+            if t is None or t == f:
+                continue
+            if t in fileset or t in outside_set:
+                edges[f].add(t)
+                inbound[t].add(f)
+    # 反向走一次（不逐个 BFS）：从"直接 import 了包内文件"的包外文件出发，沿"谁 import 我"
+    # 往上走——走到的每个包外节点都（传递地）能连到产品代码。
+    seeds = {u for t in fileset for u in inbound.get(t, ()) if u in outside_set}
+    connected, q = set(), deque(seeds)
+    while q:
+        x = q.popleft()
+        if x in connected:
+            continue
+        connected.add(x)
+        q.extend(inbound.get(x, ()))
+    # 边只留两端都有节点的：脚本的"叶子帮手"（只被脚本 import、自己不 import 产品代码）不在范围内——
+    # 产品改动波及不到它，把它画进来只会让图变糊；但边指向不存在的节点会让沙盘直接崩（悬空边）。
+    inside_nodes = connected | fileset
+    return {"files": {f: lines.get(f, 0) for f in connected},
+            "edges": [(a, b) for a in connected for b in edges[a] if b in inside_nodes],
+            "total": len(outside)}
+
 def rel_repo(p: Path, repo: Path):
     return p.relative_to(repo).as_posix()
 
@@ -343,7 +403,10 @@ def set_labels(path: Path, repo: Path, items, by: str):
 RULES_DIR = Path(__file__).resolve().parent.parent / "rules"
 HUB_FANIN = 10           # lib 内被 ≥ 这么多文件直接 import 算"枢纽"：要么认领，要么拆
 RULES_VERSION = 1
-SCHEMA_VERSION = 3        # findings.json 的形状版本：agent 要按 id 对齐两次扫描，先得知道形状变没变
+SCHEMA_VERSION = 4        # findings.json 的形状版本：agent 要按 id 对齐两次扫描，先得知道形状变没变
+                          # v4（2026-12-06）：包外依赖者接线——新增 findings.outside（total/connected/
+                          # unconnected，只当依赖者、不判死活）、graph 节点多一种 status="outside"；
+                          # scan_stats.outside_packages 退场（同一个数现在归 findings.outside 一处）
                           # v3（2026-12-06）：totals.dart_files → totals.source_files（TS 产品级，
                           # 同一个字段不能再叫 dart）；新增 languages / per_package[].lang / analyzer_note
                           # v2 起带 findings.files（本次扫描的文件清单）——对比时要分清「文件被删掉」和
@@ -352,20 +415,23 @@ SCHEMA_VERSION = 3        # findings.json 的形状版本：agent 要按 id 对�
 # 总量超上限就不内嵌，界面降级成只搜路径——降级要如实写在页面上，不许静默少一块能力。
 SEARCH_EMBED_LIMIT = 8 * 1024 * 1024
 
-def build_search_index(lib_texts, edges, test_files, side_files, limit: int = SEARCH_EMBED_LIMIT):
-    """给界面用的搜索索引：{文件: 源码} + **与命令行反查同一份依赖边**（lib/脚本/测试都在内）。
+def build_search_index(lib_texts, edges, test_files, side_files, outside_files=(), limit: int = SEARCH_EMBED_LIMIT):
+    """给界面用的搜索索引：{文件: 源码} + **与命令行反查同一份依赖边**（lib/脚本/测试/包外都在内）。
     总量超上限时不内嵌，带 reason 返回（界面据此降级并说明，规则 18 取舍可见）。
     为什么连脚本和测试的边也带：命令行 --trace 的波及面就是这么算的，页面少一块就会给出
-    两个不同的数——同一个问题两个答案，比没有答案更糟。"""
+    两个不同的数——同一个问题两个答案，比没有答案更糟。
+    包外依赖者（outside_files）同理：它们在图上有节点，波及面里要按"包外"单独说一句。"""
     total = sum(len(t.encode("utf-8")) for t in lib_texts.values())
     base = {"bytes": total, "limit": limit, "files": len(lib_texts),
-            "tests": len(test_files), "scripts": len(side_files), "edges": len(edges)}
+            "tests": len(test_files), "scripts": len(side_files),
+            "outside": len(outside_files), "edges": len(edges)}
     if total > limit:
         return dict(base, embedded=False,
                     reason=f"源码共 {total / 1048576:.1f} MB，超过内嵌上限 {limit / 1048576:.0f} MB"
                            "——本页只搜路径；内容反查请用命令行 --trace")
     return dict(base, embedded=True, texts=dict(sorted(lib_texts.items())),
-                edge_list=edges, test_files=sorted(test_files), side_files=sorted(side_files))
+                edge_list=edges, test_files=sorted(test_files), side_files=sorted(side_files),
+                outside_files=sorted(outside_files))
 
 def default_rules_path(repo: Path) -> Path:
     return RULES_DIR / f"{Path(repo).name}.json"
@@ -818,9 +884,22 @@ def trace_query(repo, keyword, limit: int = TRACE_LIMIT):
     kw = keyword.strip().lower()
     rel = lambda p: rel_repo(p, repo)
     hits, impacted, tests, by_module = [], set(), set(), defaultdict(set)
+    outside_impacted = set()
     packages, packages_without_src = [], []
     scope_hits, scope_deps = set(), set()
-    for pkg, pkg_name, det in find_packages(repo):
+    # 包外依赖者只算一次（全仓视角）：它们可能 import 任何一个包的文件，塞进单包循环会算漏。
+    pkg_defs = find_packages(repo)
+    live = analyzed_packages(pkg_defs)
+    registry, all_src = {}, []
+    for p, name, det in live:
+        registry.setdefault(name, (p, det))
+        all_src.extend(f.resolve() for f in det.files(p / det.source_dir))
+    dep = outside_dependents(repo, outside_source_files(repo, [p for p, _, _ in live]),
+                             set(all_src), registry)
+    dep_edges, outside_rel = defaultdict(set), {rel(f) for f in dep["files"]}
+    for a, b in dep["edges"]:
+        dep_edges[b].add(a)
+    for pkg, pkg_name, det in pkg_defs:
         scope_hits.add(f"{det.source_dir}/")
         scope_deps.update(f"{d}/" for d in [det.source_dir, *det.side_dirs, *det.test_dirs])
         src_root = pkg / det.source_dir
@@ -836,6 +915,9 @@ def trace_query(repo, keyword, limit: int = TRACE_LIMIT):
         graph_files = src_files + scripts + test_files
         fileset, test_set = set(graph_files), set(test_files)
         _, imported_by = analyze_imports(repo, pkg, det, pkg_name, fileset)
+        # 包外依赖者的边也并进来：不并的话"改了共享模块会波及哪些根脚本"这一步问不到（TS 第二刀的由来）。
+        for b, srcs in dep_edges.items():
+            imported_by[b].update(srcs)
         owner, _ = assign_modules(src_files, rel)
         pkg_hits = trace_hits(src_files, kw, rel)
         by_rel = {rel(f): f for f in src_files}
@@ -869,6 +951,8 @@ def trace_query(repo, keyword, limit: int = TRACE_LIMIT):
                 tests.add(r)          # 测试单列，不和业务文件混成一个数字
             else:
                 impacted.add(r)
+                if r in outside_rel:
+                    outside_impacted.add(r)
                 by_module[owner.get(r) or (r.rsplit("/", 1)[0] if "/" in r else "/")].add(r)
 
     hits.sort(key=lambda h: (-h["score"], h["file"]))
@@ -881,6 +965,7 @@ def trace_query(repo, keyword, limit: int = TRACE_LIMIT):
         "hits_dropped": max(0, len(hits) - limit), "hits_limit": limit,
         "impact": {
             "count": len(impacted), "files": sorted(impacted),
+            "outside": sorted(outside_impacted),
             "by_module": [{"module": m, "files": sorted(fs)}
                           for m, fs in sorted(by_module.items(), key=lambda kv: (-len(kv[1]), kv[0]))],
             "tests": sorted(tests),
@@ -922,12 +1007,19 @@ def print_trace(tr):
         print(f'    - {h["file"]}  [{h["module"]}] {h["lines"]} 行  ← {why}'
               + (f"  （{'·'.join(tags)}）" if tags else ""))
     imp = tr["impact"]
+    n_out = len(imp.get("outside") or [])
     print(f'  改了它们会碰到 {imp["count"]} 个文件'
-          f'（反向闭包含传递依赖，范围 {deps_scope}；按命中的全部 {tr["hits_matched"]} 个文件算）')
+          f'（反向闭包含传递依赖，范围 {deps_scope}'
+          + (" + 包外依赖者" if n_out else "")
+          + f'；按命中的全部 {tr["hits_matched"]} 个文件算）')
     for m in imp["by_module"]:
         names = ", ".join(Path(x).name for x in m["files"][:TRACE_SHOW_NAMES])
         names += " …" if len(m["files"]) > TRACE_SHOW_NAMES else ""
         print(f'    {m["module"]}: {len(m["files"])} 个  {names}')
+    if n_out:
+        names = ", ".join(imp["outside"][:3]) + (" …" if n_out > 3 else "")
+        print(f'    其中 {n_out} 个是包外依赖者（{names}）：它们 import 了这条链，'
+              f'但自己的死活不判（脚本常由命令行点名）')
     also = [f for f in imp["files"] if f in {h["file"] for h in tr["hits_all"]}]
     if also:
         print(f'    其中 {len(also)} 个本身也在命中列表里（提到这个词 ≠ 不依赖它，两个都算）')
@@ -1723,9 +1815,12 @@ def health_summary(findings):
         notes.append(f"{len(lab['unlabeled'])}/{lab.get('total', 0)} 个板块还没写「各管什么」")
     if lab.get("orphan_labels"):
         notes.append(f"{len(lab['orphan_labels'])} 条标注指向已不存在的板块")
+    out = findings.get("outside") or {}
+    if out.get("total"):
+        notes.append(f"包外 {out['total']} 个源文件：{out.get('connected', 0)} 个接进了图"
+                     f"（只回答「谁依赖它」，不判死活）；{out.get('unconnected', 0)} 个"
+                     f"不依赖本仓产品代码，未接线")
     stats = findings.get("scan_stats") or {}
-    if stats.get("outside_packages"):
-        notes.append(f"另有 {stats['outside_packages']} 个源文件不在任何包内（未分析）")
     if stats and stats.get("read_only_verified") is False:
         notes.append(f"⚠ 只读审计异常：目标仓被改动 {stats.get('target_writes')} 处")
 
@@ -1769,23 +1864,29 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     # 包由各自的探测器产出（Dart: pubspec+lib/，TS: package.json+src/），判定不认识语言。
     rel = lambda p: rel_repo(p, repo)
     pkg_defs = find_packages(repo)
+    live = analyzed_packages(pkg_defs)
     # 包名 → (包根, 探测器) 用于**跨包解析**（同名包取第一个，行为可预期）；
     # all_src 则按包根逐个收——否则同名双包会漏掉一个包的文件，后面 owner[rel(f)] 直接 KeyError
     registry, all_src = {}, []
-    for p, name, det in pkg_defs:
-        src_root = p / det.source_dir
-        if src_root.is_dir():
-            registry.setdefault(name, (p, det))
-            all_src.extend(det.files(src_root))
-    hints = root_script_hints(repo)
-    global_owner, mods_merged = assign_modules(all_src, rel)
+    for p, name, det in live:
+        registry.setdefault(name, (p, det))
+        all_src.extend(det.files(p / det.source_dir))
     fileset = set(all_src)
+    hints = root_script_hints(repo)
+    # 包外依赖者（TS 第二刀）：根 scripts/*.mjs 这类文件 import 了产品代码——不接进图，
+    # "改这个共享模块会波及谁"就答不出来（soulbridge 有 55 个根脚本，其中 9 个直接 import 产品代码）。
+    outside = outside_dependents(repo, outside_source_files(repo, [p for p, _, _ in live]),
+                                 fileset, registry)
+    global_owner, mods_merged = assign_modules(all_src + list(outside["files"]), rel)
     # 生成物表：全仓算一次，给规则判定（枢纽候选排除）与 findings 清单共用。
     # 判据只有 is_generated 一处；这里只负责"每个文件读一次原文"。
     generated = {rel(f): is_generated(rel(f), f.read_text(encoding="utf-8", errors="replace"))
                  for f in all_src}
     packages = [r for r in (scan_package(repo, p, n, det, analyze, fileset, global_owner, registry, hints)
                             for p, n, det in pkg_defs) if r]
+    # 包外依赖者也是图上的节点：status="outside"（判据不认识它——不判死活，只回答"谁依赖谁"）
+    outside_nodes = [{"id": rel(f), "lines": n, "module": global_owner[rel(f)], "status": "outside"}
+                     for f, n in sorted(outside["files"].items())]
     merged_clones = sorted([c for p in packages for c in p["clones_human"]], key=lambda c: -c["span"])
     # 共变率：只读 git log。不可用就说不可用——"算不了"不许印成"没问题"（规则 20）。
     why = history_unavailable_reason(repo) if history_window else "--no-history（显式关掉了）"
@@ -1812,9 +1913,9 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
         "repo": str(repo), "packages": [p["name"] for p in packages],
         # 这个仓用什么语言读的（多语言仓会有多个）——报告与页面要能说清"我读了哪些语言"
         "languages": sorted({p["lang"] for p in packages}),
-        # 本次扫到的源文件清单（v2 起）。对比时要用它分清「这个文件被删了」和
-        # 「这个文件被修好了」——只看死码名单，两者都表现为"不在名单里"，那是两件相反的事。
-        "files": sorted(rel(f) for f in all_src),
+        # 本次扫到的源文件清单（v2 起；v4 起 = **图上所有节点**，含包外依赖者）。
+        # 对比时要用它分清「这个文件被删了」和「这个文件被修好了」——只看死码名单，两者都表现为"不在名单里"。
+        "files": sorted(rel(f) for f in list(all_src) + list(outside["files"])),
         "totals": {k: sum(p["totals"][k] for p in packages)
                    for k in ("source_files", "reachable_from_main", "orphans",
                              "transitive_dead", "test_only", "standalone_scripts")},
@@ -1838,8 +1939,18 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
                           else ("--no-analyze 显式关掉了" if not analyze
                                 else "这个仓没有 Dart 包（analyzer 只跟 Dart）")),
         "per_package": [{k: p[k] for k in ("name", "root", "lang", "totals", "analyzer_error")} for p in packages],
+        # 包外依赖者（v4）：报数 + 只当依赖者。它不进 totals / orphans——包外脚本没有 import 它
+        # 是正常的（命令行点名），判它死活就是假死码。
+        "outside": {
+            "total": outside["total"],
+            "connected": len(outside["files"]),
+            "unconnected": outside["total"] - len(outside["files"]),
+            "dead_judged": False,
+            "why": "包外文件只当依赖者（谁 import 了产品代码），不判它自己的死活——"
+                   "脚本多半由命令行点名，没有 import 它是正常的",
+        },
     }
-    all_nodes = [n for p in packages for n in p["graph"]["nodes"]]
+    all_nodes = [n for p in packages for n in p["graph"]["nodes"]] + outside_nodes
     mods = {}
     for n in all_nodes:
         e = mods.setdefault(n["module"], [0, 0]); e[0] += 1; e[1] += n["lines"]
@@ -1860,7 +1971,9 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     }
     findings["modules_merged"] = mods_merged
     # 环在全仓的边上算：跨包的环（包 A 的板块 ↔ 包 B 的板块）也必须看得见。
-    all_edges = [e for p in packages for e in p["graph"]["edges"]]
+    # 包外依赖者的边也在内：改了产品代码会不会波及某个脚本，就是靠这些边算出来的。
+    all_edges = ([e for p in packages for e in p["graph"]["edges"]]
+                 + [{"source": rel(a), "target": rel(b)} for a, b in outside["edges"]])
     edges_rel = defaultdict(set)
     for e in all_edges:
         edges_rel[e["source"]].add(e["target"])
@@ -1960,39 +2073,34 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
             s["cut_candidates"] = cands[:6]
     # 沙盘反查要用的源码索引：给界面用，不进 findings.json 的明细（那里只记规模与是否内嵌）
     search = build_search_index({k: v for p in packages for k, v in p["lib_texts"].items()},
-                                [e for p in packages for e in p["search_edges"]],
+                                [e for p in packages for e in p["search_edges"]]
+                                + [(rel(a), rel(b)) for a, b in outside["edges"]],
                                 [f for p in packages for f in p["test_files"]],
-                                [f for p in packages for f in p["side_files"]])
+                                [f for p in packages for f in p["side_files"]],
+                                outside_files=[rel(f) for f in outside["files"]])
     findings["search"] = {k: search[k] for k in
-                          ("embedded", "bytes", "limit", "files", "tests", "scripts", "edges")}
+                          ("embedded", "bytes", "limit", "files", "tests", "scripts",
+                           "outside", "edges")}
     if not search["embedded"]:
         findings["search"]["reason"] = search["reason"]
     fp_after = fingerprint(repo)
     changed = sorted(k for k in set(fp_before) | set(fp_after)
                      if fp_before.get(k) != fp_after.get(k))
-    # 不在任何包内的源文件（npm 仓根 scripts/、散落的示例）：没分析就是没分析，
-    # 报出数来（规则 18），不让读者以为"扫过了、没死码"。
-    # 口径 = **真扫过的包**的根：根 package.json 没 src/ 时它不产生分析，也不能把整仓都算成"包内"。
-    pkg_roots = [repo / p["root"] for p in packages]
-    outside = [f for f in all_source_files(repo)
-               if not any(f.is_relative_to(r) for r in pkg_roots)]
+    # 只读审计（口径在 scan_stats 一处）：读了几个文件、写了目标仓几个字节。
+    # 包外文件的数在 findings["outside"] 里（"几个接进了图"是分析结果，不是审计数字）。
     findings["scan_stats"] = {
         "files_fingerprinted": len(fp_before),
         "bytes_read_est": sum(v[0] for v in fp_before.values()),
         "target_writes": len(changed),
         "changed_files": changed[:20],
         "read_only_verified": not changed,
-        "outside_packages": len(outside),
-        "outside_packages_files": sorted(rel_repo(f, repo) for f in outside)[:10],
     }
-    # 健康摘要放在最后算：它要读 labels / rules / history / scan_stats 这些"判得了没有"的字段，
+    # 健康摘要放在最后算：它要读 labels / rules / history / outside 这些"判得了没有"的字段，
     # 少一个就会把"判不了"印成"没问题"（规则 20）。它只是派生视图，不进 diff。
     findings["health"] = health_summary(findings)
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    graph = {"repo": findings["repo"],
-             "nodes": [n for p in packages for n in p["graph"]["nodes"]],
-             "edges": [e for p in packages for e in p["graph"]["edges"]]}
+    graph = {"repo": findings["repo"], "nodes": all_nodes, "edges": all_edges}
     (out_dir / "graph.json").write_text(json.dumps(graph, ensure_ascii=False, indent=1), encoding="utf-8")
     (out_dir / "findings.json").write_text(json.dumps(findings, ensure_ascii=False, indent=1), encoding="utf-8")
 
@@ -2155,11 +2263,12 @@ def main():
         print(f"analyzer unused 警告 {len(f['analyzer_unused'])}")
     else:
         print(f"analyzer: 没跑（{f.get('analyzer_note') or '未跑'}）——不代表无警告")
-    _out_n = (f.get("scan_stats") or {}).get("outside_packages") or 0
-    if _out_n:
-        print(f"另有 {_out_n} 个源文件不在任何包内（未分析）："
-              + "、".join((f["scan_stats"].get("outside_packages_files") or [])[:3])
-              + ("…" if _out_n > 3 else ""))
+    _out = f.get("outside") or {}
+    if _out.get("total"):
+        print(f"包外源文件 {_out['total']}：{_out.get('connected', 0)} 个依赖本仓产品代码"
+              f"（已接进图，只算依赖者、不判死活）"
+              + (f"；{_out['unconnected']} 个自成一体（改了产品代码也波及不到，未接线）"
+                 if _out.get("unconnected") else ""))
     if f.get("diff"):
         print_diff(f["diff"])
     print(f"输出 -> {out_dir}")
