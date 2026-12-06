@@ -558,6 +558,29 @@ check("同一棵树重扫 = 克隆零增长（这个指标才立得住）",
       and _sd.get("totals") == {"improved": 0, "worsened": 0},
       str(_sd.get("totals")))
 
+# ---- 趋势说成人话（候选池 6）：一句标题 + 按严重度排的几行，且必须能对上账 ----
+# 为什么要它：`--diff` 早就能给出数字，但"比上次多了什么少了什么"要人自己从五个分组里拼。
+# 三条硬要求：① 点名的必须是真文件（不是只报总数）；② 行按严重度排（红线 > 死码 > 环 > 枢纽 > 克隆）；
+# ③ 标题里的数与 totals 对账（规则 51：聚合必须总数 = 各部分之和）。
+_st = _d.get("story") or {}
+_stl = _st.get("lines") or []
+check("趋势人话：新增死码被点名且说清「还有几个」（取舍可见，不是只报总数）",
+      any(ln.get("kind") == "dead" and "新出现 7 个" in (ln.get("text") or "")
+          and "等 7 个" in (ln.get("text") or "") for ln in _stl), str(_stl))
+check("趋势人话：行按严重度排（这个仓有死码/枢纽/克隆三类，顺序就该是它们）",
+      [ln.get("kind") for ln in _stl] == ["dead", "hub", "clone"], str([ln.get("kind") for ln in _stl]))
+check("趋势人话：枢纽那行带扇入变化（10 → 14）",
+      any(ln.get("kind") == "hub" and "10 → 14" in (ln.get("text") or "") for ln in _stl), str(_stl))
+check("趋势人话：标题里的改善/恶化与 totals 对账",
+      (_st.get("counts") or {}) == {"improved": (_d.get("totals") or {}).get("improved"),
+                                    "worsened": (_d.get("totals") or {}).get("worsened")}
+      and _st.get("verdict") == _d.get("verdict"), str(_st))
+_sst = _sd.get("story") or {}
+check("趋势人话：同一棵树重扫说「没多也没少」，不是给一行空话",
+      "没多也没少" in (_sst.get("headline") or "") and _sst.get("lines") == [], str(_sst))
+check("趋势人话：变化那侧标题点出两者（有增有减也要说清两边）",
+      all(w in (_st.get("headline") or "") for w in ("改善", "恶化")), str(_st.get("headline")))
+
 def _bad_prev(payload, name):
     p = _dtmp() / f"{name}.json"
     p.write_text(json.dumps(payload, ensure_ascii=False) if not isinstance(payload, str) else payload,
@@ -1202,6 +1225,11 @@ if hasattr(vibe_lens, "build_search_index"):
     page = (shot_out / "fixture-map.html").read_text(encoding="utf-8")
     check("产物页里真的带着源码（反查能当场跑），占位符已被替换",
           "deadChainStart" in page and "__SRC__" not in page, f"len={len(page)}")
+    # 图库不能靠 ../../vendor 这种相对路径：--out 指到别处时页面会静默变成一张空白图
+    # （2026-12-07 真踩过：临时目录里扫描，页面红条 "cytoscape is not defined"）。
+    check("产物页的图库随产物目录走（--out 指到别处也能打开）",
+          'src="cytoscape.min.js"' in page and (shot_out / "cytoscape.min.js").is_file(),
+          str(sorted(p.name for p in shot_out.iterdir())))
 
     # 源码里出现 </script> 必须转义，否则会把页面脚本提前截断
     esc_root = Path(tempfile.mkdtemp()) / "escrepo"

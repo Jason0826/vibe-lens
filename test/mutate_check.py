@@ -135,8 +135,9 @@ RIG_MARKER = "# 哨兵变异"
 
 def make_rigged(home: Path, target: Path) -> Path:
     """造"无牙版"：失败不再收集 → 永远退出 0。需要伪仓库根（self_check 读到的同伴一起仿造）：
-    `src/`（被扫的代码 + 模板）、`testdata/fixture-ts`（TS 夹具：缺了会**崩**而不是记一条 FAIL，
-    崩了就分不清"无牙"和"检查本身坏了"——哨兵会因为别的原因变红）。"""
+    `src/`（被扫的代码 + 模板）、`vendor/`（图库：scan 找不到它会**抛错**）、
+    `testdata/fixture-ts`（TS 夹具）——缺任何一个都会**崩**而不是记一条 FAIL，
+    崩了就分不清"无牙"和"检查本身坏了"（哨兵会因为别的原因变红）。"""
     src = target.read_text(encoding="utf-8")
     anchor = "        failures.append(name)"
     if anchor not in src:
@@ -145,6 +146,10 @@ def make_rigged(home: Path, target: Path) -> Path:
     (home / "src").mkdir(exist_ok=True)
     for f in ("vibe_lens.py", "template.html"):
         shutil.copy2(ROOT / "src" / f, home / "src" / f)
+    vendor = ROOT / "vendor" / "cytoscape.min.js"
+    if vendor.is_file():
+        (home / "vendor").mkdir(exist_ok=True)
+        shutil.copy2(vendor, home / "vendor" / "cytoscape.min.js")
     ts_fix = ROOT / "testdata" / "fixture-ts"
     if ts_fix.is_dir():
         shutil.copytree(ts_fix, home / "testdata" / "fixture-ts")

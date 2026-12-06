@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>__TITLE__</title>
-<script src="../../vendor/cytoscape.min.js"></script>
+<script src="cytoscape.min.js"></script>
 <style>
   :root { --bg:#05080f; --panel:#0a1220; --cyan:#22d3ee; --dim:#5b6b85; --amber:#f59e0b; --red:#ef4444; --green:#34d399; --line:#12203a; }
   * { box-sizing:border-box; margin:0; }
@@ -150,10 +150,14 @@ if (F.scan_stats) {
 // ---- 前后对比：比上次好了还是坏了（--diff 才有；没有就别占位置）----
 const stampOf = t => String(t || "?").replace("T", " ").slice(0, 16);
 function diffHtml() {
-  const DF = F.diff;
+  const DF = F.diff, ST = DF.story || {};
   const C = DF.clones, D = DF.dead, CY = DF.cycles, H = DF.hubs, V = DF.violations;
   const li = (arr, f) => (arr || []).slice(0, 6).map(x => `<div class="dim2">· ${f(x)}</div>`).join("");
-  return `<div class="row">上次：${stampOf(DF.previous.scanned_at)}（HEAD ${String(DF.previous.repo_head || "未记录").slice(0, 8)}）`
+  // 先说人话（story 由扫描器算好：标题 + 按严重度排的几行），再给逐条名单
+  const story = (ST.lines || []).map(ln =>
+    `<div class="row" style="color:${ln.level === "bad" ? "#f0b849" : "#8aa0bb"}">· ${ln.text}</div>`).join("");
+  return `<div class="row"><b>${ST.headline || DF.verdict}</b></div>${story}
+    <div class="row">上次：${stampOf(DF.previous.scanned_at)}（HEAD ${String(DF.previous.repo_head || "未记录").slice(0, 8)}）`
     + (DF.same_tree ? "" : " · ⚠ 两次的 HEAD 不同或未记录，差异里可能混进提交") + `</div>
     <div class="row"><b>克隆簇</b> 已解决 ${C.resolved.length} / 新增 ${C.new.length} / 未变 ${C.kept}　`
     + (C.grew ? `<span style="color:#d8a834">⚠ 有新簇出现</span>` : `<span style="color:var(--green)">克隆零增长 ✓</span>`) + `</div>
@@ -171,11 +175,12 @@ function diffHtml() {
 }
 if (F.diff) {
   const el = document.getElementById("diffChip");
+  const ST = F.diff.story || {};
   el.style.display = "";
-  el.innerHTML = `↔ <b>比上次：${F.diff.verdict}</b>　<span style="color:var(--green)">↓ 改善 ${F.diff.totals.improved}</span> / <span style="color:#d8a834">↑ 恶化 ${F.diff.totals.worsened}</span>`
+  el.innerHTML = `↔ <b>比上次：${ST.headline || F.diff.verdict}</b>`
     + `<div style="color:var(--dim);font-size:11px;margin-top:2px">${stampOf(F.diff.previous.scanned_at)} 那次 → 现在 · 点开看逐条</div>`;
-  el.title = `对比 ${stampOf(F.diff.previous.scanned_at)}：${F.diff.verdict}`;
-  el.onclick = () => showInfo(`<h3>↔ 比上次：${F.diff.verdict}</h3>${diffHtml()}`);
+  el.title = `对比 ${stampOf(F.diff.previous.scanned_at)}：${ST.headline || F.diff.verdict}`;
+  el.onclick = () => showInfo(`<h3>↔ 比上次：${ST.headline || F.diff.verdict}</h3>${diffHtml()}`);
 }
 
 // ---- 层次辅助：谁连谁（信息卡用）----
@@ -392,13 +397,10 @@ function kickoffBrief(){
       : `⚠ 只读审计异常：目标仓被改动 ${ss.target_writes} 处（${ss.changed_files.slice(0, 5).join("、")}）——动手前先查是什么改了它。`);
   }
   if (F.diff) {
-    const D = F.diff, C = D.clones, DD = D.dead;
-    L.push(`比上次（${stampOf(D.previous.scanned_at)}）：${D.verdict}`
-      + `——克隆 已解决 ${C.resolved.length}/新增 ${C.new.length}`
-      + (C.grew ? "（⚠ 有新簇）" : "（零增长 ✓）")
-      + `；死码 救活 ${DD.fixed.length}/删掉 ${DD.removed.length}/变严重 ${DD.worsened.length}/新死 ${DD.new.length}`
-      + `；环 已断 ${D.cycles.resolved.length}/新增 ${D.cycles.new.length}`
-      + `；红线违规 新增 ${D.violations.new.length}。`);
+    const D = F.diff, ST = D.story || {};
+    L.push(`比上次（${stampOf(D.previous.scanned_at)}）：${ST.headline || D.verdict}`);
+    (ST.lines || []).slice(0, 3).forEach(ln => L.push(`  · ${ln.text}`));
+    L.push(`  （逐条名单在 findings.json 的 diff 里；"改善/恶化"只比同一身份有没有变，不比总分）`);
   }
   return L.join("\n");
 }

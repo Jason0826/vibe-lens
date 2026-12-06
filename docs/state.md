@@ -1,17 +1,17 @@
 # state.md — vibe-lens 接手须知
 
-> 最后核对：2026-12-07 00:30 · **v0.5.0**（独立眼线：TS 也有 `tsc --noEmit`，一只眼三种状态分开说；门禁数字都是本机实测，见 §基线）
+> 最后核对：2026-12-07 00:40 · **v0.6.0**（趋势说成人话：每次对比先给一句"这一轮发生了什么"；顺手修了产物页图库的路径 bug；门禁数字见 §基线）
 
 ## 新会话怎么开工（先读这三段，其余按需）
 
 1. **先读 `AGENTS.md`**（steering file：Dev profile / 红先于绿 / 高风险文件 / 定义单点清单）
 2. 再读本文件 §现在到哪了 + §下一件；细节不够再翻 `README.md`（产品方向）与 `CHANGELOG.md`（版本账）
-3. 手上这条建议先做：**候选池 6 趋势对比**（`--diff` 已有底子，差"把差异说成人话"，见 §下一件 ①）
+3. 手上这条建议先做：**候选池 4 的验收线**（v1 ③ "TS 同档"能不能写成一条机器检查，见 §下一件 ①）
 
 第一句可以直接粘：
 
 ```
-读 vibe-lens 的 AGENTS.md 和 docs/state.md，从「候选池 6 趋势对比」开始做。
+读 vibe-lens 的 AGENTS.md 和 docs/state.md，从「候选池 4 的验收线（v1 ③ 一条机器检查）」开始做。
 先写会红的断言再做实现；改完跑 merge-gate（compileall + self_check + mutate_check + koi 回归）。
 ```
 
@@ -22,6 +22,15 @@
 - **一个表示**：同一件事只留一处表示，引入新表示时旧表示同一次退场
 
 ## 现在到哪了
+
+**v0.6.0（2026-12-07）**：**趋势说成人话**（候选池 6）。`--diff` 早就能给分组数字，但那还是一堆
+"已解决 / 新增 / 恶化"——这一轮到底发生了什么要人自己拼。现在先给一句 **`diff.story.headline`**
+（如"净恶化：改善 1 处 / 恶化 2 处"）+ 按 **红线 > 死码 > 环 > 枢纽 > 克隆** 排的几行
+（点名最多两个 + "等 N 个"；同一棵树重扫说"没多也没少"），终端 / 对比徽章 / 对比弹窗 / 开工单
+四处同源；`counts` 与 `diff.totals` 对账（规则 51）。形状只增不改（`story` 是新键，
+`SCHEMA_VERSION` 仍 5）。**顺手修了一个真 bug**：产物页图库以前靠 `../../vendor` 相对路径，
+`--out` 指到别处页面会静默变成空白图（红条 `cytoscape is not defined`）——现在扫描时把
+`cytoscape.min.js` 复制到产物目录、页面按同目录引用，找不到图库直接抛错。自检 146 → **153 项**。
 
 **v0.5.0（2026-12-07）**：**TS 也有第二双眼睛了**。图能算"谁引用谁"，算不出"类型对不对"；Dart 一直有
 `dart analyze`，TS 以前只写一句「这个仓没有 Dart 包」。现在补上 **`tsc --noEmit`（仓级一次）**：
@@ -76,22 +85,22 @@ tag `v0.1.1`。
 生成物不是人工枢纽（A1 认领仍生效）· koi 6 个克隆簇里 4 个是"长得像"不是重复 · 那个黄色候选
 `category_browse_page.dart` 有 6 处点名、是活代码。
 
-## 下一件（池 4 已收口；剩下的按真实痛点排）
+## 下一件（池 4 与池 6 已收口）
 
-1. **候选池 6 趋势对比**：比上次多了什么少了什么（`--diff` 已有底子，差"把差异说成人话"）。
-2. **候选池 4 的验收线**：v1 ③"TS 同档"现在能拿 soulbridge 逐项比对（koi 有的能力它都有，
-   连包外依赖者与独立眼线这两条也同源了）——要不要写成 `v1-status` 式的一条检查，等你说。
-3. CommonJS 动态 `require(path.join(...))` 解析不了（已写进诚实条款，先不追）。
-4. 挂账未做：`dead_references` 只扫本包（跨包同名不查，输出里已写 scope）；**CI 没接**——
+1. **候选池 4 的验收线**：v1 ③"TS 同档"——koi 有的能力 soulbridge 现在都有（死活/克隆/环/规则/
+   反查/摘要/包外依赖者/独立眼线）。要不要把它写成 `v1-status` 式的一条机器检查（逐能力比对 +
+   缺哪项就红），等你说。
+2. CommonJS 动态 `require(path.join(...))` 解析不了（已写进诚实条款，先不追）。
+3. 挂账未做：`dead_references` 只扫本包（跨包同名不查，输出里已写 scope）；**CI 没接**——
    `compileall + self_check` 在 Linux 上没实跑过，按"没跑过的不算数"，
    接之前要先在 docker/act 里干跑一次，别往仓库里塞一个没验过的 workflow。
 
 ## 判据与命令
 
 ```powershell
-python src/vibe_lens.py --version      # vibe-lens 0.5.0（版本号只在代码里声明一次）
+python src/vibe_lens.py --version      # vibe-lens 0.6.0（版本号只在代码里声明一次）
 python -m compileall -q src test       # 语法
-python test/self_check.py              # 146 项 / 13–15 秒（含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 假 tsc 夹具）
+python test/self_check.py              # 153 项 / 13–15 秒（含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 假 tsc 夹具）
 python test/mutate_check.py            # 7 变异必须全红（活的判据看守，约 30–115 秒随负载）
 python src/vibe_lens.py --repo ..\koi --no-analyze          # Dart：124 文件（2026-12-06 23:46）
 python src/vibe_lens.py --repo ..\soulbridge --no-analyze   # TS：37 源文件 / 7 板块 / 包外 12 接进图

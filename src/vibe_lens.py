@@ -12,7 +12,7 @@ vibe-lens — vibe coder 的代码体检仪：死代码候选 + 克隆簇 + 全�
 
 v0.1 支持 Dart/Flutter 包（pubspec.yaml + lib/）；Java/TS 在路上（ROADMAP）。
 """
-import argparse, fnmatch, hashlib, itertools, json, os, re, subprocess, sys, datetime
+import argparse, fnmatch, hashlib, itertools, json, os, re, shutil, subprocess, sys, datetime
 from pathlib import Path
 from collections import defaultdict, deque
 
@@ -21,7 +21,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # 版本号只在这一处声明：CHANGELOG.md 顶部必须与它一致（self_check 会对账，
 # 防"代码一处、文档一处"的漂移，规则 6/27）。发版时改这里 + CHANGELOG + 打 tag。
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 
 DIRECTIVE_RE = re.compile(r"^\s*(?:import|export|part)\s+['\"]([^'\"]+)['\"]", re.M)
 NAME_RE = re.compile(r"^name:\s*([^\s#]+)", re.M)
@@ -1502,7 +1502,7 @@ def diff_findings(prev, cur, prev_path=None):
                "净恶化" if worsened > improved else "有增有减")
     phead = (prev.get("snapshot") or {}).get("repo_head")
     chead = (cur.get("snapshot") or {}).get("repo_head")
-    return {
+    out = {
         "previous": {"path": str(prev_path) if prev_path else None,
                      "scanned_at": (prev.get("snapshot") or {}).get("scanned_at"),
                      "repo_head": phead},
@@ -1514,17 +1514,107 @@ def diff_findings(prev, cur, prev_path=None):
         "note": "身份是内容哈希：克隆的内容改过就换 id，会同时出现在「已解决」和「新增」里——"
                 "这是内容寻址的代价，不是口径错",
     }
+    out["story"] = diff_story(out)
+    return out
+
+# 趋势人话（候选池 6）：数字早就有，缺的是"这一轮到底发生了什么"。
+# 它不新增事实：每行都能在 diff 的分组里逐条核对；标题里的数与 totals 对账（规则 51）。
+DIFF_STORY_ORDER = ("redline", "dead", "cycle", "hub", "clone")
+
+def diff_story(dif):
+    """一句标题 + 按严重度排的几行（每行带 kind/level/text）。
+    点名最多两个 + "另有 N 个"（取舍可见，规则 18）；没变化就说没多也没少，别给一行空话。"""
+    lines = []
+
+    def add(kind, level, text):
+        lines.append({"kind": kind, "level": level, "text": text})
+
+    def head_names(items, key="file"):
+        names = [x.get(key) for x in items if x.get(key)]
+        shown = "、".join(names[:2])
+        return shown + (f" 等 {len(names)} 个" if len(names) > 2 else "")
+
+    vi = dif.get("violations") or {}
+    if vi.get("new") or vi.get("resolved"):
+        bits = []
+        if vi.get("new"):
+            bits.append(f"新踩 {len(vi['new'])} 处（{vi['new'][0]}）")
+        if vi.get("resolved"):
+            bits.append(f"解决 {len(vi['resolved'])} 处")
+        add("redline", "bad" if vi.get("new") else "good", "红线：" + "，".join(bits))
+
+    dd = dif.get("dead") or {}
+    if any(dd.get(k) for k in ("fixed", "removed", "improved", "worsened", "new")):
+        bits = []
+        if dd.get("worsened"):
+            bits.append(f"变严重 {len(dd['worsened'])} 个（{head_names(dd['worsened'])}）")
+        if dd.get("new"):
+            bits.append(f"新出现 {len(dd['new'])} 个（{head_names(dd['new'])}）")
+        if dd.get("fixed"):
+            bits.append(f"救活 {len(dd['fixed'])} 个（{head_names(dd['fixed'])}）")
+        if dd.get("removed"):
+            bits.append(f"删掉 {len(dd['removed'])} 个")
+        if dd.get("improved"):
+            bits.append(f"程度减轻 {len(dd['improved'])} 个")
+        add("dead", "bad" if (dd.get("new") or dd.get("worsened")) else "good", "死码：" + "，".join(bits))
+
+    cy = dif.get("cycles") or {}
+    if cy.get("new") or cy.get("resolved"):
+        bits = []
+        if cy.get("new"):
+            bits.append(f"新缠 {len(cy['new'])} 个（{cy['new'][0]}）")
+        if cy.get("resolved"):
+            bits.append(f"断开 {len(cy['resolved'])} 个（{cy['resolved'][0]}）")
+        add("cycle", "bad" if cy.get("new") else "good", "环：" + "，".join(bits))
+
+    hb = dif.get("hubs") or {}
+    if any(hb.get(k) for k in ("worsened", "improved", "resolved", "new")):
+        bits = []
+        for k, word in (("worsened", "扇入变大"), ("improved", "扇入变小")):
+            for h in hb.get(k) or []:
+                bits.append(f"{h['file']} {word} {h['fan_in_before']} → {h['fan_in_after']}")
+                break
+        if hb.get("new"):
+            bits.append(f"新出现 {len(hb['new'])} 个（{hb['new'][0]['file']}）")
+        if hb.get("resolved"):
+            bits.append(f"不再是枢纽 {len(hb['resolved'])} 个")
+        add("hub", "bad" if (hb.get("worsened") or hb.get("new")) else "good", "枢纽：" + "，".join(bits))
+
+    cl = dif.get("clones") or {}
+    if cl.get("new") or cl.get("resolved"):
+        bits = []
+        if cl.get("new"):
+            bits.append(f"新增 {len(cl['new'])} 簇（{cl['new'][0]['span']} 行）")
+        if cl.get("resolved"):
+            bits.append(f"消掉 {len(cl['resolved'])} 簇（{cl['resolved'][0]['span']} 行）")
+        if not cl.get("grew"):
+            bits.append(f"克隆零增长 ✓（未变 {cl.get('kept', 0)} 簇）")
+        add("clone", "bad" if cl.get("new") else "good", "重复：" + "，".join(bits))
+
+    order = {k: i for i, k in enumerate(DIFF_STORY_ORDER)}
+    lines.sort(key=lambda x: order.get(x["kind"], 99))
+    t = dif.get("totals") or {}
+    if not lines:
+        head = "没多也没少（和上一次同一棵树）"
+    else:
+        head = f'{dif.get("verdict")}：改善 {t.get("improved", 0)} 处 / 恶化 {t.get("worsened", 0)} 处'
+    return {"verdict": dif.get("verdict"), "headline": head, "lines": lines,
+            "counts": {"improved": t.get("improved", 0), "worsened": t.get("worsened", 0)}}
 
 def print_diff(dif):
-    """人话版：谁没了、谁冒出来了、谁变大了。"""
+    """人话版：先一句趋势（这一轮发生了什么），再逐类给名单。"""
     p = dif["previous"]
     stamp = (p.get("scanned_at") or "未知时刻").replace("T", " ")[:16]
-    print(f'对比上次（{stamp}，HEAD {(p.get("repo_head") or "未记录")[:8]}）→ {dif["verdict"]}')
+    story = dif.get("story") or {}
+    print(f'对比上次（{stamp}，HEAD {(p.get("repo_head") or "未记录")[:8]}）：'
+          f'{story.get("headline") or dif["verdict"]}')
     if not dif["same_tree"]:
         if not p.get("repo_head"):
             print("  注意：旧产物没记 HEAD（或目标不是 git 仓）——两次的来源对不上，数字按「不同时刻」读")
         else:
             print("  注意：两次的 HEAD 不同——差异里混进了这期间的提交，数字按「不同时刻」读（规则 44）")
+    for ln in story.get("lines") or []:
+        print(f'  · {ln["text"]}')
     cl = dif["clones"]
     print(f'  克隆簇  已解决 {len(cl["resolved"])} / 新增 {len(cl["new"])} / 未变 {cl["kept"]}'
           + ("　克隆零增长 ✓（没有新簇）" if not cl["grew"] else "　⚠ 有新簇出现"))
@@ -2185,6 +2275,12 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     findings["health"] = health_summary(findings)
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    # 图库放在产物旁边（而不是靠 ../../vendor 相对路径）：--out 指到任意目录时页面也要能打开——
+    # 靠相对路径的话，换个 out 目录页面就静默变成一张空白图（2026-12-07 真踩过）。
+    vendor = Path(__file__).resolve().parent.parent / "vendor" / "cytoscape.min.js"
+    if not vendor.is_file():
+        raise ValueError(f"找不到图库文件（{vendor}）——产物页会是一张空白图，先修好再扫")
+    shutil.copyfile(vendor, out_dir / "cytoscape.min.js")
     graph = {"repo": findings["repo"], "nodes": all_nodes, "edges": all_edges}
     (out_dir / "graph.json").write_text(json.dumps(graph, ensure_ascii=False, indent=1), encoding="utf-8")
     (out_dir / "findings.json").write_text(json.dumps(findings, ensure_ascii=False, indent=1), encoding="utf-8")
