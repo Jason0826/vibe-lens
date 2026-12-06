@@ -21,7 +21,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # 版本号只在这一处声明：CHANGELOG.md 顶部必须与它一致（self_check 会对账，
 # 防"代码一处、文档一处"的漂移，规则 6/27）。发版时改这里 + CHANGELOG + 打 tag。
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 DIRECTIVE_RE = re.compile(r"^\s*(?:import|export|part)\s+['\"]([^'\"]+)['\"]", re.M)
 NAME_RE = re.compile(r"^name:\s*([^\s#]+)", re.M)
@@ -91,9 +91,9 @@ class Detector:
         got = self.entries(pkg, pkg / self.source_dir)
         return got[0] if got else None
 
-    def analyze(self, pkg, enabled):
-        """独立眼线（Dart 有 analyzer，TS 暂时没有）。返回 (warnings|None, error|None)。"""
-        return None, None
+    def analyze(self, repo, pkg):
+        """独立眼线（Dart 有 analyzer，TS 有 tsc；都没有的语言如实说"没有"）。"""
+        return eye_result("（没有独立眼线）", (None, "missing", "这门语言还没有独立眼线"))
 
 
 class DartDetector(Detector):
@@ -125,8 +125,8 @@ class DartDetector(Detector):
         main = src_root / "main.dart"
         return [main.resolve()] if main.is_file() else []
 
-    def analyze(self, pkg, enabled):
-        return dart_analyze(pkg) if enabled else (None, None)
+    def analyze(self, repo, pkg):
+        return eye_result("dart analyze", dart_analyze(pkg))
 
 
 class TsDetector(Detector):
@@ -211,6 +211,11 @@ class TsDetector(Detector):
             if r and r.is_relative_to(pkg) and r not in out:
                 out.append(r)
         return out
+
+    def analyze(self, repo, pkg):
+        # TS 的眼线是**仓级**的（tsc 的检查单位是 tsconfig 项目）：scan() 统一跑一次，
+        # 这里返回 None，表示"这只眼不按包算"——不是"没跑"。
+        return None
 
 
 DETECTORS = (DartDetector(), TsDetector())
@@ -403,7 +408,11 @@ def set_labels(path: Path, repo: Path, items, by: str):
 RULES_DIR = Path(__file__).resolve().parent.parent / "rules"
 HUB_FANIN = 10           # lib 内被 ≥ 这么多文件直接 import 算"枢纽"：要么认领，要么拆
 RULES_VERSION = 1
-SCHEMA_VERSION = 4        # findings.json 的形状版本：agent 要按 id 对齐两次扫描，先得知道形状变没变
+SCHEMA_VERSION = 5        # findings.json 的形状版本：agent 要按 id 对齐两次扫描，先得知道形状变没变
+                          # v5（2026-12-07）：独立眼线统一成一只眼——analyzer_unused / analyzer_error /
+                          # analyzer_note 退场，改成 analyzer_off / analyzer_ran / analyzer_findings /
+                          # analyzer_errors，per_package[].analyzer 带 status（ok / failed / missing）。
+                          # TS 也有眼线了（tsc --noEmit），"这个仓没有 Dart 包"这种含糊说法退场
                           # v4（2026-12-06）：包外依赖者接线——新增 findings.outside（total/connected/
                           # unconnected，只当依赖者、不判死活）、graph 节点多一种 status="outside"；
                           # scan_stats.outside_packages 退场（同一个数现在归 findings.outside 一处）
@@ -1172,23 +1181,85 @@ def find_clones(files, rel):
     result.sort(key=lambda c: -c["span"])
     return result
 
-# ---------- dart analyze ----------
+# ---------- 独立眼线（analyzer）：图算"谁引用谁"，算不出"类型/死函数对不对" ----------
+# 两种"跑不了"必须分开：**没装**（这门语言没有可用的工具）与**跑失败**（超时、退出码异常）。
+# 它们都不是"没问题"——所以每只眼都报 status，报告按三类说：ok / failed / missing。
+
+TS_ANALYZE_TIMEOUT = 120   # 秒：tsc 全量类型检查慢，但必须有个上限（超时要如实说"超时"）
+TS_DIAG_RE = re.compile(r"^(.*?)\((\d+),(\d+)\): (error|warning) (TS\d+): (.*)$")
+
+def eye_result(tool, got):
+    """把一只眼的返回收成统一形状（三种状态 + 明细 + 为什么）。"""
+    findings, status, detail = got
+    return {"tool": tool, "status": status, "findings": findings or [],
+            "total": len(findings or []), "detail": detail}
 
 def dart_analyze(pkg: Path):
     try:
         r = subprocess.run(["dart", "analyze", "--format", "machine", "."],
                            cwd=pkg, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=300)
-    except (subprocess.TimeoutExpired, FileNotFoundError) as e:
-        return None, f"dart analyze 不可用: {type(e).__name__}"
+    except subprocess.TimeoutExpired:
+        return None, "failed", "dart analyze 超时（>300 秒）——没跑完，不代表没有警告"
+    except FileNotFoundError:
+        return None, "missing", "没装 dart（PATH 里找不到）"
     items = []
     for line in (r.stdout or "").splitlines():
         parts = line.split("•")
         if len(parts) >= 7 and parts[0] in ("WARNING", "INFO"):
             code, file, ln, msg = parts[2], parts[3], parts[4], parts[6]
             if code.startswith(("unused_", "dead_code")):
-                items.append({"code": code, "file": file, "line": int(ln) if ln.isdigit() else 0, "message": msg})
-    return items, None
+                items.append({"file": file, "line": int(ln) if ln.isdigit() else 0,
+                              "code": code, "message": msg})
+    # dart analyze 的退出码：0 = 没问题，1 = 有问题（那是检查的结论，不是检查失败）
+    if r.returncode not in (0, 1) and not items:
+        first = ((r.stdout or r.stderr or "").strip().splitlines() or ["没输出"])[0]
+        return None, "failed", f"dart analyze 退出码 {r.returncode}：{first}"
+    return items, "ok", None
+
+def ts_analyze_repo(repo: Path, pkg_defs):
+    """tsc --noEmit：TS 的独立眼线，**仓级跑一次**。
+
+    为什么不像 Dart 那样每包跑：tsc 的检查单位是 tsconfig 项目（monorepo 的 tsconfig 常在仓根，
+    soulbridge 就是），每包各跑一遍会把整仓类型检查跑成 N 遍，同一个诊断也会被算 N 次。
+    找 tsc 只看 node_modules（不 npx、不联网——否则"没装"会被网络错误冒充）。"""
+    cfg = repo / "tsconfig.json"
+    if not cfg.is_file():
+        cfg = next((p / "tsconfig.json" for p, _, d in pkg_defs
+                    if d.lang == "ts" and (p / "tsconfig.json").is_file()), None)
+    if cfg is None:
+        return None, "missing", "找不到 tsconfig.json（仓根和包里都没有；tsc 不知道该检查哪些文件）"
+    tsc = next((c for c in (cfg.parent / "node_modules" / "typescript" / "bin" / "tsc",
+                            repo / "node_modules" / "typescript" / "bin" / "tsc") if c.is_file()), None)
+    if tsc is None:
+        return None, "missing", ("没装 typescript（找过仓根与 tsconfig 所在目录的 node_modules；"
+                                 "装法：npm i -D typescript）")
+    try:
+        r = subprocess.run(["node", str(tsc), "--noEmit", "--pretty", "false", "-p", str(cfg)],
+                           cwd=cfg.parent, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=TS_ANALYZE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return None, "failed", (f"tsc 超时（>{TS_ANALYZE_TIMEOUT} 秒）——类型检查没跑完，"
+                                f"不代表没有类型错误")
+    except FileNotFoundError:
+        return None, "failed", "node 不可用（找不到 node 可执行文件）"
+    findings = []
+    for line in (r.stdout or "").splitlines():
+        m = TS_DIAG_RE.match(line.strip())
+        if not m:
+            continue
+        try:
+            rel = (cfg.parent / m.group(1)).resolve().relative_to(repo).as_posix()
+        except ValueError:
+            rel = m.group(1)      # 仓外的（依赖库里的类型）如实按 tsc 的写法留着
+        findings.append({"file": rel, "line": int(m.group(2)), "col": int(m.group(3)),
+                         "severity": m.group(4), "code": m.group(5),
+                         "message": m.group(6).strip()})
+    # tsc 用退出码 2 表示"有类型错误"——那是检查的结论，不是检查失败（与 dart 同一个口径）
+    if r.returncode in (0, 2) or findings:
+        return findings, "ok", None
+    first = ((r.stderr or r.stdout or "").strip().splitlines() or ["没输出"])[0]
+    return None, "failed", f"tsc 退出码 {r.returncode}：{first}"
 
 # ---------- 出厂语法门 ----------
 
@@ -1257,7 +1328,7 @@ def scan_package(repo, pkg, pkg_name, det, analyze, fileset, owner, registry, hi
     human = [c for c in clones if not c["all_generated"]]
     generated = [c for c in clones if c["all_generated"]]
 
-    warnings, err = det.analyze(pkg, analyze)
+    analyzer = det.analyze(repo, pkg) if analyze else None
 
     # 源码只读一次：行数、沙盘内嵌搜索都用它（别为了两个用途读两遍）
     src_texts = {rel(f): f.read_text(encoding="utf-8", errors="replace") for f in src_files}
@@ -1302,7 +1373,7 @@ def scan_package(repo, pkg, pkg_name, det, analyze, fileset, owner, registry, hi
                                            dict(src_texts, **side_texts)),
         "standalone_scripts": [rel(f) for f in standalone],
         "clones_human": human, "clones_generated_count": len(generated),
-        "analyzer_unused": warnings, "analyzer_error": err,
+        "analyzer": analyzer,
         "graph": {"nodes": nodes, "edges": edges_out},
         "lib_texts": src_texts, "search_edges": search_edges,
         "test_files": test_files, "side_files": side_files,
@@ -1803,9 +1874,17 @@ def health_summary(findings):
         notes.append("架构方向没声明（没立红线）：红线那部分判不了——这里的 0 不是通过")
     if rules.get("verdict") == "stale" and stale_bits:
         notes.append("规则/认领空转：那段保护其实不存在——那部分判不了（不是通过）")
+    # 独立眼线：三种"跑不了"分开说（显式关掉 / 没装 / 跑失败）——它们都不是"没问题"（规则 20）。
+    errs = findings.get("analyzer_errors") or []
     if not findings.get("analyzer_ran"):
-        notes.append(f"analyzer 没跑：{findings.get('analyzer_note') or '未跑'}"
-                     f"——没有第二双眼睛，这里空不代表无警告")
+        if findings.get("analyzer_off"):
+            why = "--no-analyze 显式关掉了"
+        else:
+            why = "；".join(f"{e['scope']} {e['tool']}：{e['detail']}" for e in errs) or "没有可跑的眼线"
+        notes.append(f"独立眼线（analyzer）没跑成：{why}——没有第二双眼睛，这里空不代表无警告")
+    elif errs:
+        notes.append(f"有 {len(errs)} 个分析单元的眼线没跑成（{'、'.join(e['scope'] for e in errs)}）"
+                     f"——那几块判不了，不是没问题")
     hist = findings.get("history") or {}
     if not hist.get("available"):
         notes.append(f"共变率算不了（{hist.get('reason') or '历史不可用'}）："
@@ -1887,6 +1966,10 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     # 包外依赖者也是图上的节点：status="outside"（判据不认识它——不判死活，只回答"谁依赖谁"）
     outside_nodes = [{"id": rel(f), "lines": n, "module": global_owner[rel(f)], "status": "outside"}
                      for f, n in sorted(outside["files"].items())]
+    # 独立眼线：Dart 按包跑（每个 pubspec 一个分析单元），TS 仓级跑一次（tsc 的检查单位是 tsconfig 项目）。
+    eyes = [(p["name"], p["analyzer"]) for p in packages if p.get("analyzer")]
+    if analyze and any(det.lang == "ts" for _, _, det in pkg_defs):
+        eyes.append(("/", eye_result("tsc --noEmit", ts_analyze_repo(repo, pkg_defs))))
     merged_clones = sorted([c for p in packages for c in p["clones_human"]], key=lambda c: -c["span"])
     # 共变率：只读 git log。不可用就说不可用——"算不了"不许印成"没问题"（规则 20）。
     why = history_unavailable_reason(repo) if history_window else "--no-history（显式关掉了）"
@@ -1931,14 +2014,16 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
         # 生成物清单（koi 的 agent 要的）：打标不是过滤，文件都还在，这份清单只是让
         # "为什么这条没进枢纽候选"有据可查——不然读者会以为漏了。
         "generated_files": sorted(k for k, v in generated.items() if v),
-        "analyzer_unused": [w for p in packages for w in (p["analyzer_unused"] or [])],
-        "analyzer_error": next((p["analyzer_error"] for p in packages if p["analyzer_error"]), None),
-        "analyzer_ran": analyze,   # 边界规则20：没跑 analyze 时报告必须说"没跑"，不许冒充"无警告"
-        # 没跑的原因要如实写：是用户关掉了，还是这个仓没有 Dart 包（analyzer 是 Dart 专属）
-        "analyzer_note": (None if (analyze and any(det.lang == "dart" for _, _, det in pkg_defs))
-                          else ("--no-analyze 显式关掉了" if not analyze
-                                else "这个仓没有 Dart 包（analyzer 只跟 Dart）")),
-        "per_package": [{k: p[k] for k in ("name", "root", "lang", "totals", "analyzer_error")} for p in packages],
+        # 独立眼线（v5）：一只眼三种状态（ok / failed / missing），明细带 file/line/code。
+        # analyzer_ran 只表示"至少有一只眼跑完了"——没跑成的原因在 analyzer_errors 里，不许混成"无警告"。
+        "analyzer_off": not analyze,
+        "analyzer_ran": bool([1 for _, a in eyes if a["status"] == "ok"]),
+        "analyzer_findings": [dict(f, scope=s, tool=a["tool"])
+                              for s, a in eyes for f in a["findings"]],
+        "analyzer_errors": [{"scope": s, "tool": a["tool"], "status": a["status"],
+                            "detail": a["detail"]}
+                           for s, a in eyes if a["status"] != "ok"],
+        "per_package": [{k: p[k] for k in ("name", "root", "lang", "totals")} for p in packages],
         # 包外依赖者（v4）：报数 + 只当依赖者。它不进 totals / orphans——包外脚本没有 import 它
         # 是正常的（命令行点名），判它死活就是假死码。
         "outside": {
@@ -2257,12 +2342,17 @@ def main():
               + (f"，陈旧规则 {len(rd['orphan_deny'])} 条（指向的板块已不存在）" if rd["orphan_deny"] else ""))
         if rd["verdict"] == "stale":
             print("  判定 stale：有红线/认领指向已不存在的板块或信号——那部分判不了（不是通过）")
-    if f["analyzer_error"]:
-        print(f"analyzer: {f['analyzer_error']}")
+    if f.get("analyzer_off"):
+        print("独立眼线：--no-analyze 显式关掉了——不代表没问题")
     elif f["analyzer_ran"]:
-        print(f"analyzer unused 警告 {len(f['analyzer_unused'])}")
+        _n = len(f["analyzer_findings"])
+        print(f"独立眼线 {_n} 条" + ("" if _n else "（没报）") + "（明细 findings.json）")
+        for e in f.get("analyzer_errors") or []:
+            print(f"  但 {e['scope']} 没跑成（{e['tool']}，{e['status']}）：{e['detail']}")
     else:
-        print(f"analyzer: 没跑（{f.get('analyzer_note') or '未跑'}）——不代表无警告")
+        print("独立眼线：没跑成——" + ("；".join(
+            f"{e['scope']} {e['tool']}：{e['detail']}" for e in (f.get("analyzer_errors") or []))
+            or "没有可跑的眼线"))
     _out = f.get("outside") or {}
     if _out.get("total"):
         print(f"包外源文件 {_out['total']}：{_out.get('connected', 0)} 个依赖本仓产品代码"

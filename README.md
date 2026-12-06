@@ -124,7 +124,12 @@ python src/vibe_lens.py --repo <路径> --history-window 200
     这类）进图，标 `status="outside"`——改共享模块时，"会波及哪些根脚本"能当场问出来
 不能  **包外文件不判死活**（它们多半由命令行点名，没有 import 它是正常的）：报告带
     `outside.dead_judged: false` 与"为什么"；另外报清包外共几个 / 接进图几个 / 自成一体几个
-不能  TS 没有 analyzer 等价眼线（`dart analyze` 是 Dart 专属）：报告写「analyzer 没跑」并说清原因
+不能  **独立眼线不判别的**：Dart 只报 `dart analyze` 的 `unused_*` / `dead_code`，TS 只报 `tsc --noEmit`
+    的类型错误——它们是图判据之外的第二双眼睛，不是"全量代码审查"
+不能  **眼线没跑成 = 判不了，不是没问题**：没装（`missing`）/ 超时或退出码异常（`failed`）分开说，
+    报告写"没跑成"并给原因（`analyzer_errors` 带 scope/tool/status/detail），绝不冒充"无警告"
+半能  TS 眼线是**仓级一次**（tsc 的检查单位是 tsconfig 项目）：monorepo 里每包各跑一遍会重复整仓检查，
+    所以按仓根的 `tsconfig.json` 跑一次；找不到配置就说"没装配置"（不是"没报错"）
 不能  CommonJS 的 `require` 只认字面量；`require(path.join(...))` 这种算出来的路径解析不了
 半能  枢纽阈值是工具默认（源码根内被 ≥10 个文件直接 import），不是被测仓的真理——大了就认领，小了就等
 只扫  Dart/Flutter 包（`pubspec.yaml` + `lib/`）与 TS/JS 包（`package.json` + `src/`）；
@@ -289,13 +294,14 @@ python src/vibe_lens.py --repo <路径> --history-window 200
 | 健康摘要 v0.1 | **打开 3 秒就知道先看哪**：`findings.health` = 三个数字（死码 / 重复 / 结构，各自带 `parts` 分量——总数必须等于各分量之和，聚合对账）+ 最该看的三个点（按「自己立下的红线被踩 > 以为有保护其实没有（空转的规则/认领）> 死码 > 重复 > 环 > 枢纽」排序，每个点带 `title`/`detail`/`focus`，点了能把对应的文件或板块拖到图上）+ `notes`（判不了的事：没立红线、analyzer 没跑、共变率算不了、板块没标注）。三条不许糊：**判不了 ≠ 没问题**（一条红线都没立时结构数字记 `unmeasured: ["redline"]`、level=unknown，0 违规不是通过）、**取舍要可见**（只列 3 个点，但报 `candidates`/`shown`/`dropped`）、**它只是排序不加事实**（不给你"健康分"——统一分数只会诱导刷分，规则 49）。产品侧：顶部「体检摘要」带（三个数字 + 三个可点的点 + 一行判不了），顶栏原来四个裸计数退场；新增 `#selftest-health` 交互钩子。koi 实测（2026-12-05 23:15，HEAD `e4433ac`）：死码 1 / 重复 5 簇（一起改 2、各走各的 3）/ 结构 3 处（红线 0、环 2、枢纽 1）；三个点 = 空转的认领 A4 → 死码 `engine_command.dart` → 9 行重复 `local_stack.dart`。自检 99 → 115 项；判据核心一个字节没改（变异 7/7 不变） | ✅ 2026-12-05 |
 
 | TS 产品级 v0.1 | **换一门语言不是加判据，是加一个探测器**：`DETECTORS` 一处声明「包标记 / 源码根 / 测试与脚本目录 / 入口 / import 语法 / 解析 / 符号名」，死活、克隆、环、规则、反查、健康摘要全部只吃「文件 + 边」，一个字节没动——Dart 仓的数字与上一版逐项相同（koi 复验 122 文件 / 0 孤儿 / 1 仅测试引用 / 5 人工克隆簇 / 待处理 4 / 生成物枢纽 44，旧版同数）。TS 侧覆盖：五种 import 写法（含 `import type`、动态 `import()`、`require()`）、`./x.js → x.ts`（NodeNext 真实写法）、`./dir → dir/index.ts`、裸包名跨 workspace 包（`@scope/name`）；入口三条路（package.json 的 main/module/exports/bin、`src/index.*` 约定、**根 scripts 按路径点名**——不认它 cli.ts 会被报成假死码）。诚实项：包外源文件**报数**、analyzer 没跑要写清原因（`analyzer_note`）。形状 `SCHEMA_VERSION` 2→3（`totals.dart_files` → `source_files`，旧产物直接拒比）。soulbridge 狗粮（2026-12-06 13:48）：37 源文件 / 5 板块 / 1 仅测试引用（`affect/rules.ts`）/ 3 克隆簇（一起改 0）/ 2 板块环 + 1 枢纽（`types.ts` 扇入 16）/ 117 个包外文件未分析。自检 115 → 129 项（新增 TS 夹具 15 条），变异 7/7 | ✅ 2026-12-06 |
-| 包外依赖者接线 v0.1 | **把"改共享模块会波及哪些根脚本"从答不出变成能答**：包外源文件里，沿 import 能走到产品代码的那些**进图**（`status="outside"`，紫色），只当依赖者——枢纽扇入、反查波及面、图上连线都跟着算。它们的死活**不判**（脚本由命令行点名，没有 import 它是正常的），也不进 `totals.source_files`；报告带 `outside.dead_judged: false` 与原因，并报清「包外共几个 / 接进图几个 / 自成一体几个」。soulbridge 实测（2026-12-06 23:43）：包外 **117** 个 → **12 个接进图**（9 个根 `scripts/*.mjs` + 3 个 `_scratch`），9 个直接 import `packages/core/src/*`；`--trace sqlite` 的波及面从 23 个文件变成 **33** 个（多出的 10 个是包外脚本，单独报一行）。形状 `SCHEMA_VERSION` 3→4（`scan_stats.outside_packages` 退场，归 `findings.outside` 一处）。自检 130 → 140 项，变异 7/7；koi 同树对照数字逐项相同（2026-12-06 23:46） | ✅ 2026-12-06 |
+| 独立眼线 v0.1 | **图算引用关系，算不出类型对不对**：Dart 有 `dart analyze`，TS 这一版补上 `tsc --noEmit`（仓级一次，按仓根 tsconfig；找 `node_modules` 里的 typescript，不 npx、不联网）。一只眼**三种状态分开说**：`ok`（跑完了，有或没有明细）/ `failed`（超时、退出码异常、node 不可用）/ `missing`（没装 typescript / 没有 tsconfig）——后两种写"没跑成"并给原因，绝不冒充"无警告"。明细带 `file/line/col/code/message`（点一下能在图上定位）。形状 `SCHEMA_VERSION` 4→5（`analyzer_unused`/`analyzer_error`/`analyzer_note` 三处表示退场，改成 `analyzer_off`/`analyzer_ran`/`analyzer_findings`/`analyzer_errors`）。自检 140 → 146 项（假 tsc 造四种状态：没装 / 干净 / 类型错误回源 / 跑崩 / 超时）。狗粮（2026-12-07）：soulbridge `tsc --noEmit` **0 条**（0.3s）、koi `dart analyze` **0 条**（11.9s） | ✅ 2026-12-07 |
+| 包外依赖者接线 v0.1 | **把"改共享模块会波及哪些根脚本"变成能答**：包外源文件里，沿 import 能走到产品代码的那些**进图**（`status="outside"`，紫色），只当依赖者——枢纽扇入、反查波及面、图上连线都跟着算。它们的死活**不判**（脚本由命令行点名，没有 import 它是正常的），也不进 `totals.source_files`；报告带 `outside.dead_judged: false` 与原因，并报清「包外共几个 / 接进图几个 / 自成一体几个」。soulbridge 实测（2026-12-06 23:43）：包外 **117** 个 → **12 个接进图**（9 个根 `scripts/*.mjs` + 3 个 `_scratch`），9 个直接 import `packages/core/src/*`；`--trace sqlite` 的波及面从 23 个文件变成 **33** 个（多出的 10 个是包外脚本，单独报一行）。形状 `SCHEMA_VERSION` 3→4（`scan_stats.outside_packages` 退场，归 `findings.outside` 一处）。自检 130 → 140 项，变异 7/7；koi 同树对照数字逐项相同（2026-12-06 23:46） | ✅ 2026-12-06 |
 
 ## 自检
 
 ```powershell
-python src/vibe_lens.py --version   # vibe-lens 0.4.0（唯一权威在 src/vibe_lens.py 的 VERSION）
-python test/self_check.py    # 140 项断言 / 13–15 秒（2026-12-06 实测；含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具）
+python src/vibe_lens.py --version   # vibe-lens 0.5.0（唯一权威在 src/vibe_lens.py 的 VERSION）
+python test/self_check.py    # 146 项断言 / 13–15 秒（2026-12-07 实测；含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 独立眼线假 tsc 夹具）
 python test/mutate_check.py  # 测试的牙齿：七处变异必须全红 / 约 30–110 秒（随负载波动）
 ```
 

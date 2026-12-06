@@ -3,6 +3,39 @@
 > 给人读的版本账。**版本号只有一个权威**：`src/vibe_lens.py` 的 `VERSION`；
 > 本文件顶部必须与它一致——`test/self_check.py` 每次都会对账，两处各写一遍会当场红。
 
+## [0.5.0] — 2026-12-07
+
+**TS 也有第二双眼睛了**（候选池 4 收口第二刀）。图能算"谁引用谁"，算不出"类型对不对"——
+Dart 一直有 `dart analyze`，TS 以前只有一行「这个仓没有 Dart 包」，等于没有眼线。
+
+### 新增
+
+- **`tsc --noEmit` 眼线（仓级跑一次）**：tsc 的检查单位是 tsconfig 项目，monorepo 的 tsconfig
+  通常在仓根（soulbridge 就是：include 覆盖 `packages/*/src` 与 `packages/*/test`）。每包各跑一遍
+  会把整仓检查跑成 N 遍、同一个诊断算 N 次，所以只跑一次；找不到 `tsconfig.json` 时说"没装配置"，
+  而不是"没报错"。找 tsc 只看 `node_modules`（**不 npx、不联网**——否则"没装"会被网络错误冒充）。
+- **一只眼三种状态，分开说**：`ok`（跑完了，有或没有明细）/ `failed`（超时、退出码异常、node 不可用）/
+  `missing`（没装 typescript / 没有 tsconfig）。后两种都不是"没问题"——`analyzer_errors` 带
+  `scope` + `tool` + `status` + `detail`，摘要备注、终端、沙盘三处都照这套说。
+- **Dart 侧同一套形状**：`dart analyze` 的三种状态也分开了（以前超时和没装挤在同一句话里）。
+- **明细带 file/line/code**：`analyzer_findings` 每条形如
+  `{"file": "src/index.ts", "line": 1, "col": 14, "code": "TS2322", "message": "Type 'number' is not assignable…", "scope": "/", "tool": "tsc --noEmit"}`。
+
+### 形状变更（`SCHEMA_VERSION` 4 → 5）
+
+- `analyzer_unused` / `analyzer_error` / `analyzer_note` **退场**（三处表示同一件事）
+- 改为 `analyzer_off`（显式关掉了）/ `analyzer_ran`（至少一只眼跑完了）/ `analyzer_findings` /
+  `analyzer_errors`；`per_package[]` 不再带 `analyzer_error`
+- 旧产物（v4）与 v5 **直接拒比**：形状变了，重扫两次再比
+
+### 工程
+
+- 自检 **140 → 146 项**（新增 6 条：没装 tsc 说"没装" / 干净 = ran+0 条 / 类型错误带 file/line/code /
+  跑崩 = failed / 超时照实说 / 旧名字退场）。用**假 tsc**（一个小 JS 脚本）造四种状态，
+  不依赖网络也不依赖真 typescript；真 tsc 的输出格式另外手工核对过。
+- 狗粮：soulbridge `tsc --noEmit` **0 条**（0.3 秒，根 tsconfig include 覆盖两个包的 src 与 test）；
+  koi `dart analyze` **0 条**（11.9 秒，全仓扫描）。两边数字与上一版相同。
+
 ## [0.4.0] — 2026-12-06
 
 **包外依赖者接线**（候选池 4 收口第一刀）。改一个共享模块，原来答不出"会波及哪些根脚本"——

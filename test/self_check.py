@@ -189,6 +189,63 @@ check("TS 包外：files 清单 = 图上的节点（一个不多一个不少，�
       set(f_ts.get("files") or []) == set(_ts_nodes),
       f"only_files={sorted(set(f_ts.get('files') or []) - set(_ts_nodes))} "
       f"only_nodes={sorted(set(_ts_nodes) - set(f_ts.get('files') or []))}")
+
+# ---- 独立眼线（tsc --noEmit）：TS 的第二双眼睛 ----
+# 为什么要有：图能算"谁引用谁"，算不出"类型对不对"。Dart 有 dart analyze，TS 必须有 tsc；
+# 而且三种状态必须分开说：跑到没报 / 跑到失败（超时、退出码异常）/ 根本没装（都不是"没问题"）。
+_eye = Path(tempfile.mkdtemp())
+
+def _eye_pkg(name, tsc_js=None):
+    root = _eye / name
+    (root / "src").mkdir(parents=True)
+    (root / "package.json").write_text(json.dumps({"name": name, "private": True, "type": "module"}),
+                                       encoding="utf-8")
+    (root / "tsconfig.json").write_text('{"compilerOptions": {"strict": true}}', encoding="utf-8")
+    (root / "src" / "index.ts").write_text("export const a: string = 1;\n", encoding="utf-8")
+    if tsc_js is not None:
+        t = root / "node_modules" / "typescript" / "bin" / "tsc"
+        t.parent.mkdir(parents=True, exist_ok=True)
+        t.write_text(tsc_js, encoding="utf-8")
+    return root
+
+_eye_pkg("noeye")
+_eye_pkg("clean", "process.exit(0);\n")
+_eye_pkg("bad", "console.log(\"src/index.ts(1,14): error TS2322: Type 'number' is not assignable to type 'string'.\");\n"
+                "process.exit(2);\n")
+_eye_pkg("crash", "console.error('boom');\nprocess.exit(1);\n")
+_eye_pkg("slow", "setTimeout(() => {}, 60000);\n")
+
+def _scan_eye(name):
+    return vibe_lens.scan(_eye / name, Path(tempfile.mkdtemp()) / "o", analyze=True,
+                          labels_path=Path(tempfile.mkdtemp()) / "l.json",
+                          rules_path=Path(tempfile.mkdtemp()) / "r.json")
+
+f_noeye, f_clean, f_bad, f_crash = (_scan_eye(n) for n in ("noeye", "clean", "bad", "crash"))
+_old_ts_timeout = getattr(vibe_lens, "TS_ANALYZE_TIMEOUT", None)
+vibe_lens.TS_ANALYZE_TIMEOUT = 1
+f_slow = _scan_eye("slow")
+if _old_ts_timeout is not None:
+    vibe_lens.TS_ANALYZE_TIMEOUT = _old_ts_timeout
+check("TS 眼线：没装 tsc 时说「没装」，不是「没有类型错误」",
+      f_noeye.get("analyzer_ran") is False
+      and any(e.get("status") == "missing" for e in (f_noeye.get("analyzer_errors") or []))
+      and (f_noeye.get("analyzer_findings") or []) == [],
+      str(f_noeye.get("analyzer_errors")))
+check("TS 眼线：跑完没报 = ran True + 0 条（与「没装」是两件事）",
+      f_clean.get("analyzer_ran") is True and (f_clean.get("analyzer_findings") or []) == [],
+      f"ran={f_clean.get('analyzer_ran')} errs={f_clean.get('analyzer_errors')}")
+check("TS 眼线：类型错误带 file/line/code（能回源，不是一句话）",
+      [(x.get("file"), x.get("line"), x.get("code")) for x in (f_bad.get("analyzer_findings") or [])]
+      == [("src/index.ts", 1, "TS2322")], str(f_bad.get("analyzer_findings")))
+check("TS 眼线：跑崩了（退出码 1、无诊断）= failed 并写清原因",
+      f_crash.get("analyzer_ran") is False
+      and any(e.get("status") == "failed" for e in (f_crash.get("analyzer_errors") or [])),
+      str(f_crash.get("analyzer_errors")))
+check("TS 眼线：超时 = 说「超时」，不冒充「通过」",
+      any("超时" in str(e) for e in (f_slow.get("analyzer_errors") or [])),
+      str(f_slow.get("analyzer_errors")))
+check("独立眼线的旧名字退场（analyzer_unused / analyzer_note 不是换个地方接着用）",
+      "analyzer_unused" not in f_bad and "analyzer_note" not in f_bad)
 check("TS 包外：边真的接上了（scripts/inspect.ts → packages/app/src/index.ts）",
       ("scripts/inspect.ts", "packages/app/src/index.ts") in _ts_edges)
 check("TS 包外：不当死码、不进包内文件数（只算依赖者，不判它自己的死活）",
