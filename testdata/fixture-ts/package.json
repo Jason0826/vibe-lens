@@ -1,0 +1,11 @@
+{
+  "name": "tsfix",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "demo": "node packages/app/src/cli.ts demo"
+  }
+}

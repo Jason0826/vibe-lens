@@ -134,7 +134,9 @@ def indent(out: str, cap: int = 40):
 RIG_MARKER = "# 哨兵变异"
 
 def make_rigged(home: Path, target: Path) -> Path:
-    """造"无牙版"：失败不再收集 → 永远退出 0。需要伪仓库根（src/ 同伴一起仿造）。"""
+    """造"无牙版"：失败不再收集 → 永远退出 0。需要伪仓库根（self_check 读到的同伴一起仿造）：
+    `src/`（被扫的代码 + 模板）、`testdata/fixture-ts`（TS 夹具：缺了会**崩**而不是记一条 FAIL，
+    崩了就分不清"无牙"和"检查本身坏了"——哨兵会因为别的原因变红）。"""
     src = target.read_text(encoding="utf-8")
     anchor = "        failures.append(name)"
     if anchor not in src:
@@ -143,6 +145,9 @@ def make_rigged(home: Path, target: Path) -> Path:
     (home / "src").mkdir(exist_ok=True)
     for f in ("vibe_lens.py", "template.html"):
         shutil.copy2(ROOT / "src" / f, home / "src" / f)
+    ts_fix = ROOT / "testdata" / "fixture-ts"
+    if ts_fix.is_dir():
+        shutil.copytree(ts_fix, home / "testdata" / "fixture-ts")
     (home / "test").mkdir(exist_ok=True)
     rigged = home / "test" / target.name
     rigged.write_text(src.replace(anchor, f"        pass  {RIG_MARKER}：失败不再收集"),

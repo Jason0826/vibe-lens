@@ -21,11 +21,11 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # 版本号只在这一处声明：CHANGELOG.md 顶部必须与它一致（self_check 会对账，
 # 防"代码一处、文档一处"的漂移，规则 6/27）。发版时改这里 + CHANGELOG + 打 tag。
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 DIRECTIVE_RE = re.compile(r"^\s*(?:import|export|part)\s+['\"]([^'\"]+)['\"]", re.M)
 NAME_RE = re.compile(r"^name:\s*([^\s#]+)", re.M)
-SKIP_DIRS = {"build", ".dart_tool", "vendor", "node_modules", ".git", "windows", "linux", "macos", "web"}
+SKIP_DIRS = {"build", "dist", "coverage", ".dart_tool", "vendor", "node_modules", ".git", "windows", "linux", "macos", "web"}
 GEN_SEGMENT = "/generated/"          # 生成物判据①：路径里带 generated 段（不用读文件就知道）
 GEN_MARKER = "GENERATED"             # 生成物判据②：头部标记（生成器盖章的惯例，大小写不猜）
 GEN_MARKER_LINES = 3                 # 只认头 3 行；判据取严的那一侧（理由见 is_generated）
@@ -36,22 +36,234 @@ SYMBOL_RE = re.compile(r"\b(?:class|mixin|enum|typedef|extension)\s+([A-Za-z_][A
 TEST_NAME_RE = re.compile(r"^[ \t]*(?:test|testWidgets|group)\s*\(\s*['\"](.+?)['\"]", re.M)
 ROLLUP_LIMIT = 2                     # 板块收拢：≤2 个 dart 文件的目录并入父级（定义单点，规则 6）
 
-# ---------- 文件发现 ----------
+# ---------- 语言探测器：一门语言一套"怎么读"，判据共用同一份图 ----------
+# 2026-12-06（池 4）：Dart 能用档 + TS/JS 第一个产品级。死活 / 克隆 / 环 / 规则 / 反查 / 健康摘要
+# 全都只吃「文件 + 边」，所以加一门语言 = 加一个探测器，判据一个都不改。
+# 探测器里只放"读法"：包标记、源码根、入口、import 语法、解析、符号名——不放任何判定。
 
-def dart_files(root: Path):
-    return sorted(p for p in root.rglob("*.dart"))
+TS_IMPORT_RE = re.compile(
+    r"""(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)(['"])([^'"\n]+)\1""")
+# TS 的"名字"：顶层声明（export 与否都算）。锚在行首，别把函数体里的局部变量也算进点名清单。
+TS_SYMBOL_RE = re.compile(
+    r"^[ \t]*(?:export\s+)?(?:declare\s+)?(?:default\s+)?(?:async\s+)?(?:abstract\s+)?"
+    r"(?:class|function|const|let|var|interface|type|enum)\s+([A-Za-z_$][\w$]*)", re.M)
+# 根 package.json 的 scripts 里"按路径点名"的入口（node packages/cli/src/cli.ts demo）。
+ROOT_SCRIPT_PATH_RE = re.compile(r"[\w./\\-]+\.(?:[cm]?[jt]sx?|dart)")
+
+
+class Detector:
+    """一个语言的读法。判据不认识语言，只认这里产出的文件与边。"""
+    lang = ""
+    marker = ""
+    source_dir = ""
+    test_dirs = ()
+    side_dirs = ()
+    exts = ()
+    symbol_re = None
+
+    def package_name(self, manifest_text):
+        m = NAME_RE.search(manifest_text)                  # pubspec: name: x
+        if m:
+            return m.group(1)
+        try:                                               # package.json: {"name": "x"}
+            v = json.loads(manifest_text).get("name")
+        except ValueError:
+            return None
+        return v if isinstance(v, str) and v.strip() else None
+
+    def files(self, root: Path):
+        if not root.is_dir():
+            return []
+        return sorted(p for p in root.rglob("*")
+                      if p.is_file() and p.suffix in self.exts
+                      and not any(part in SKIP_DIRS for part in p.parts))
+
+    def imports(self, text):
+        raise NotImplementedError
+
+    def resolve(self, f, spec, pkg, name, registry):
+        raise NotImplementedError
+
+    def entries(self, pkg, src_root, hints=()):
+        raise NotImplementedError
+
+    def entry_file(self, pkg):
+        got = self.entries(pkg, pkg / self.source_dir)
+        return got[0] if got else None
+
+    def analyze(self, pkg, enabled):
+        """独立眼线（Dart 有 analyzer，TS 暂时没有）。返回 (warnings|None, error|None)。"""
+        return None, None
+
+
+class DartDetector(Detector):
+    lang = "dart"
+    marker = "pubspec.yaml"
+    source_dir = "lib"
+    test_dirs = ("test", "integration_test")
+    side_dirs = ("tool", "bin")
+    exts = (".dart",)
+    symbol_re = SYMBOL_RE
+
+    def imports(self, text):
+        for m in DIRECTIVE_RE.finditer(text):
+            yield m.group(1).strip(), text.count("\n", 0, m.start()) + 1
+
+    def resolve(self, f, spec, pkg, name, registry):
+        """package:本包/x → lib/x；package:别的包/x → 那个包的 lib/x（跨包边）；相对 → f.parent/x。"""
+        if spec.startswith("dart:"):
+            return None
+        if spec.startswith("package:"):
+            p, _, rest = spec[len("package:"):].partition("/")
+            if p == name:
+                return (pkg / self.source_dir / rest).resolve()
+            hit = registry.get(p)
+            return (hit[0] / hit[1].source_dir / rest).resolve() if hit else None
+        return (f.parent / spec).resolve()
+
+    def entries(self, pkg, src_root, hints=()):
+        main = src_root / "main.dart"
+        return [main.resolve()] if main.is_file() else []
+
+    def analyze(self, pkg, enabled):
+        return dart_analyze(pkg) if enabled else (None, None)
+
+
+class TsDetector(Detector):
+    lang = "ts"
+    marker = "package.json"
+    source_dir = "src"
+    test_dirs = ("test", "tests", "__tests__")
+    side_dirs = ("scripts", "bin", "tool")
+    exts = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+    symbol_re = TS_SYMBOL_RE
+
+    def imports(self, text):
+        for m in TS_IMPORT_RE.finditer(text):
+            yield m.group(2).strip(), text.count("\n", 0, m.start()) + 1
+
+    def _try(self, base: Path):
+        """NodeNext 的写法：'./x.js' 的真实文件是 x.ts；'./dir' 是 dir/index.ts。"""
+        cands = [base]
+        if base.suffix in (".js", ".jsx", ".mjs", ".cjs"):
+            cands += [base.with_suffix(e) for e in (".ts", ".tsx", ".mts", ".cts")]
+        cands += [Path(str(base) + e) for e in self.exts]
+        for c in cands:
+            if c.is_file():
+                return c.resolve()
+        for e in self.exts:
+            c = base / ("index" + e)
+            if c.is_file():
+                return c.resolve()
+        return None
+
+    def resolve(self, f, spec, pkg, name, registry):
+        if spec.startswith("."):
+            return self._try(f.parent / spec)
+        # 裸包名：先认本仓的 workspace 包（@scope/name 或 name，可带子路径），否则是外部依赖。
+        parts = spec.split("/")
+        for cut in (2, 1):
+            if len(parts) < cut:
+                continue
+            cand = "/".join(parts[:cut])
+            hit = registry.get(cand)
+            if not hit:
+                continue
+            root, det = hit
+            rest = spec[len(cand):].lstrip("/")
+            if rest:
+                return self._try(root / det.source_dir / rest) or self._try(root / rest)
+            return det.entry_file(root)
+        return None
+
+    def _strings(self, v):
+        if isinstance(v, str):
+            yield v
+        elif isinstance(v, list):
+            for x in v:
+                yield from self._strings(x)
+        elif isinstance(v, dict):
+            for x in v.values():
+                yield from self._strings(x)
+
+    def entries(self, pkg, src_root, hints=()):
+        """入口：package.json 的 main/module/exports/bin + src/index.*（约定）+ 根 scripts 点名的路径。
+        npm 仓的真实入口常常只写在根 scripts 里（node packages/cli/src/cli.ts）——不认它，
+        cli.ts 就会被报成孤儿（假死码）。根 scripts 指向包外的路径不算这个包的入口。"""
+        out = []
+        manifest_path = pkg / "package.json"
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            manifest = {}
+        vals = [manifest.get("main"), manifest.get("module")]
+        vals += list(self._strings(manifest.get("exports")))
+        vals += list(self._strings(manifest.get("bin")))
+        for v in vals:
+            f = self._try(pkg / v) if isinstance(v, str) and not v.startswith("..") else None
+            if f and f not in out:
+                out.append(f)
+        f = self._try(src_root / "index")
+        if f and f not in out:
+            out.append(f)
+        for h in hints:
+            r = self._try(Path(h))
+            if r and r.is_relative_to(pkg) and r not in out:
+                out.append(r)
+        return out
+
+
+DETECTORS = (DartDetector(), TsDetector())
+SOURCE_SUFFIXES = tuple(e for d in DETECTORS for e in d.exts)
+MANIFEST_NAMES = tuple(d.marker for d in DETECTORS)
+
+
+def detector_for(rel_path):
+    """按扩展名找探测器（只用于"这文件用什么读法"这类小事：名字口径、测试目录判定）。"""
+    ext = Path(rel_path).suffix
+    return next((d for d in DETECTORS if ext in d.exts), None)
+
+
+def all_source_files(repo: Path):
+    """全仓源码文件（跳过 SKIP_DIRS）。只用于"不在任何包内的那些"的诚实计数。"""
+    out = []
+    for root, dirs, files in os.walk(repo):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        for fn in files:
+            if os.path.splitext(fn)[1] in SOURCE_SUFFIXES:
+                out.append(Path(root) / fn)
+    return out
+
 
 def find_packages(repo: Path):
-    """仓库里每个 pubspec.yaml 算一个 Dart 包，返回 [(pkg_root, name)]。"""
+    """仓里每个包：Dart 认 pubspec.yaml，TS/JS 认 package.json。返回 [(root, name, detector)]。
+    同一个目录两种标记都有时 Dart 优先——加一门语言不许改动原有口径。"""
+    out, seen = [], set()
+    for det in DETECTORS:
+        for m in sorted(repo.rglob(det.marker)):
+            if any(part in SKIP_DIRS for part in m.parts):
+                continue
+            root = m.parent
+            if root in seen:
+                continue
+            name = det.package_name(m.read_text(encoding="utf-8", errors="replace"))
+            if not name:
+                continue
+            seen.add(root)
+            out.append((root, name, det))
+    return out
+
+
+def root_script_hints(repo: Path):
+    """根 package.json 的 scripts 里按路径点名的脚本（绝对路径）。npm 仓的"真实入口"常在这儿。"""
+    p = repo / "package.json"
+    try:
+        data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return []
     out = []
-    for pub in sorted(repo.rglob("pubspec.yaml")):
-        if any(part in SKIP_DIRS for part in pub.parts):
-            continue
-        text = pub.read_text(encoding="utf-8", errors="replace")
-        m = NAME_RE.search(text)
-        if not m:
-            continue
-        out.append((pub.parent, m.group(1)))
+    for v in (data.get("scripts") or {}).values():
+        out.extend((repo / h).resolve() for h in ROOT_SCRIPT_PATH_RE.findall(str(v)))
     return out
 
 def rel_repo(p: Path, repo: Path):
@@ -131,7 +343,9 @@ def set_labels(path: Path, repo: Path, items, by: str):
 RULES_DIR = Path(__file__).resolve().parent.parent / "rules"
 HUB_FANIN = 10           # lib 内被 ≥ 这么多文件直接 import 算"枢纽"：要么认领，要么拆
 RULES_VERSION = 1
-SCHEMA_VERSION = 2        # findings.json 的形状版本：agent 要按 id 对齐两次扫描，先得知道形状变没变
+SCHEMA_VERSION = 3        # findings.json 的形状版本：agent 要按 id 对齐两次扫描，先得知道形状变没变
+                          # v3（2026-12-06）：totals.dart_files → totals.source_files（TS 产品级，
+                          # 同一个字段不能再叫 dart）；新增 languages / per_package[].lang / analyzer_note
                           # v2 起带 findings.files（本次扫描的文件清单）——对比时要分清「文件被删掉」和
                           # 「文件被修好」，只靠死码名单分不出来（两者在名单里都是"不在了"）
 # 沙盘里内嵌一份可搜的源码：输入关键词当场反查，不用回命令行（"看得见"是产品的一半）。
@@ -417,19 +631,21 @@ def evaluate_rules(rules, modules, nodes, edges, cycles_file, cycles_module, pat
     }, signals
 
 def fingerprint(repo: Path):
-    """只读证据：目标仓 .dart / pubspec.yaml 的 (字节, 修改时间)。
-    扫描前后对比一致 = 零写入（边界 6 的机器可证版，规则 10 假设写进代码）。"""
+    """只读证据：目标仓源码与清单文件（.dart / .ts 等 + pubspec.yaml / package.json）的 (字节, 修改时间)。
+    扫描前后对比一致 = 零写入（边界 6 的机器可证版，规则 10 假设写进代码）。
+    指纹必须覆盖"真正被读过的那些文件"——只盯 .dart 的指纹对 TS 仓是空头支票。"""
     out = {}
     for root, dirs, files in os.walk(repo):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
         for fn in files:
-            if fn.endswith(".dart") or fn == "pubspec.yaml":
-                p = Path(root) / fn
-                try:
-                    st = p.stat()
-                    out[p.relative_to(repo).as_posix()] = (st.st_size, st.st_mtime_ns)
-                except OSError:
-                    pass
+            if os.path.splitext(fn)[1] not in SOURCE_SUFFIXES and fn not in MANIFEST_NAMES:
+                continue
+            p = Path(root) / fn
+            try:
+                st = p.stat()
+                out[p.relative_to(repo).as_posix()] = (st.st_size, st.st_mtime_ns)
+            except OSError:
+                pass
     return out
 
 # ---------- import 图 ----------
@@ -446,28 +662,16 @@ def guard_paths(repo, out_dir=None, labels_path=None, rules_path=None):
         if p.is_relative_to(repo):
             raise ValueError(f"{what}不能落在被测仓库内部（边界 6：对目标仓零写入）: {p} ⊆ {repo}")
 
-def resolve_spec(f, spec, lib, pkg_name, pkg_libs=None):
-    """把一条 import 的 spec 解析成仓内文件；解析不到（dart: / 仓外的包）返回 None。
-    依赖图和反查共用这一条——两份解析迟早分叉（规则 6）。
-    pkg_libs 给了就能解析**跨包** import：多包仓里"包 A 的 pages 不许 import 包 B 的 ui"
-    正是主要写法，图里没有跨包边就只能给出假的"全过"（评审判定）。"""
-    if spec.startswith("dart:"):
-        return None
-    if spec.startswith("package:"):
-        p, _, rest = spec[len("package:"):].partition("/")
-        target_lib = lib if p == pkg_name else (pkg_libs or {}).get(p)
-        return (target_lib / rest).resolve() if target_lib is not None else None
-    return (f.parent / spec).resolve()
-
-def analyze_imports(repo, pkg, lib, pkg_name, fileset, pkg_libs=None, sources=None):
+def analyze_imports(repo, pkg, det, pkg_name, fileset, registry=None, sources=None):
     """建边。fileset = 允许成为目标的**全仓**文件集；sources = 这一轮要读的文件（默认 = fileset）。
-    两者分开是因为跨包：一个包的边要对齐全仓解析，但只该读这个包自己的文件（否则每包都算一遍全仓）。"""
+    两者分开是因为跨包：一个包的边要对齐全仓解析，但只该读这个包自己的文件（否则每包都算一遍全仓）。
+    解析归探测器（语言各一套）；边本身是全仓统一的一份——跨包红线才判得出来。"""
     edges, imported_by = {}, defaultdict(set)
     for f in (sources if sources is not None else fileset):
         text = f.read_text(encoding="utf-8", errors="replace")
         targets = set()
-        for m in DIRECTIVE_RE.finditer(text):
-            t = resolve_spec(f, m.group(1), lib, pkg_name, pkg_libs)
+        for spec, _line in det.imports(text):
+            t = det.resolve(f, spec, pkg, pkg_name, registry or {})
             if t in fileset and t != f:
                 targets.add(t)
         edges[f] = targets
@@ -614,25 +818,28 @@ def trace_query(repo, keyword, limit: int = TRACE_LIMIT):
     kw = keyword.strip().lower()
     rel = lambda p: rel_repo(p, repo)
     hits, impacted, tests, by_module = [], set(), set(), defaultdict(set)
-    packages, packages_without_lib = [], []
-    for pkg, pkg_name in find_packages(repo):
-        lib = pkg / "lib"
-        lib_files = [p.resolve() for p in dart_files(lib)] if lib.is_dir() else []
-        if not lib_files:
-            packages_without_lib.append(pkg_name)   # 有 pubspec 但没 lib/（纯 bin/tool 包）
+    packages, packages_without_src = [], []
+    scope_hits, scope_deps = set(), set()
+    for pkg, pkg_name, det in find_packages(repo):
+        scope_hits.add(f"{det.source_dir}/")
+        scope_deps.update(f"{d}/" for d in [det.source_dir, *det.side_dirs, *det.test_dirs])
+        src_root = pkg / det.source_dir
+        src_files = [p.resolve() for p in det.files(src_root)] if src_root.is_dir() else []
+        if not src_files:
+            packages_without_src.append(pkg_name)   # 有清单但没源码根（纯脚本包）
             continue
         packages.append(pkg_name)
-        # 反向图的节点 = 这个包里所有 dart 文件：lib（生产）+ tool/bin（脚本）+ 测试。
-        # 只算 lib 会把"改了就断"的脚本漏掉（koi 实测低估近四成）——脚本也是依赖者。
-        scripts = [p.resolve() for p in dart_files(pkg / "tool") + dart_files(pkg / "bin")]
-        test_files = [p.resolve() for p in dart_files(pkg / "test") + dart_files(pkg / "integration_test")]
-        graph_files = lib_files + scripts + test_files
+        # 反向图的节点 = 这个包里所有源文件：源码根（生产）+ 脚本 + 测试。
+        # 只算源码根会把"改了就断"的脚本漏掉（koi 实测低估近四成）——脚本也是依赖者。
+        scripts = [p.resolve() for d in det.side_dirs for p in det.files(pkg / d)]
+        test_files = [p.resolve() for d in det.test_dirs for p in det.files(pkg / d)]
+        graph_files = src_files + scripts + test_files
         fileset, test_set = set(graph_files), set(test_files)
-        _, imported_by = analyze_imports(repo, pkg, lib, pkg_name, fileset)
-        owner, _ = assign_modules(lib_files, rel)
-        pkg_hits = trace_hits(lib_files, kw, rel)
-        by_rel = {rel(f): f for f in lib_files}
-        lib_set = set(lib_files)
+        _, imported_by = analyze_imports(repo, pkg, det, pkg_name, fileset)
+        owner, _ = assign_modules(src_files, rel)
+        pkg_hits = trace_hits(src_files, kw, rel)
+        by_rel = {rel(f): f for f in src_files}
+        src_set = set(src_files)
         for h in pkg_hits:
             h["module"] = owner.get(h["file"], "/")
             # fan_in = 直接被几个文件 import。数字大的那是枢纽（生成物/契约/客户端），
@@ -641,14 +848,14 @@ def trace_query(repo, keyword, limit: int = TRACE_LIMIT):
             # 和下面影响面那句"范围 lib/ + tool/ + bin/"放在一起对不上账。
             importers = imported_by.get(by_rel[h["file"]], ())
             h["fan_in"] = len(importers)
-            h["fan_in_side"] = sum(1 for f in importers if f not in lib_set)
+            h["fan_in_side"] = sum(1 for f in importers if f not in src_set)
         hits.extend(pkg_hits)
 
         # 反向闭包：从命中文件出发沿"谁 import 我"往上走。传递依赖必须在内——
         # 只算一层的话，跨了两跳的页面会消失，而那正是最会崩的那一层。
         # 闭包不排除"自己也被命中"的文件：提到这个词 和 依赖这个文件 是两个问题，
         # 一个文件可以同时是两者（夹具里 main 就是），排掉它会让答案凭空少一块。
-        seeds = {f for f in lib_files if rel(f) in {h["file"] for h in pkg_hits}}
+        seeds = {f for f in src_files if rel(f) in {h["file"] for h in pkg_hits}}
         closure, q = set(), deque(seeds)
         while q:
             for nxt in imported_by.get(q.popleft(), ()):
@@ -665,11 +872,11 @@ def trace_query(repo, keyword, limit: int = TRACE_LIMIT):
                 by_module[owner.get(r) or (r.rsplit("/", 1)[0] if "/" in r else "/")].add(r)
 
     hits.sort(key=lambda h: (-h["score"], h["file"]))
+    # 范围如实写：命中只在源码根里找，依赖者算源码 + 脚本 + 测试（目录名由探测器给）。
     return {
         "query": keyword.strip(), "packages": packages,
-        "packages_without_lib": packages_without_lib,
-        "scope": {"hits": "lib/",
-                  "dependents": ["lib/", "tool/", "bin/", "test/", "integration_test/"]},
+        "packages_without_lib": packages_without_src,
+        "scope": {"hits": sorted(scope_hits), "dependents": sorted(scope_deps)},
         "hits": hits[:limit], "hits_all": hits, "hits_matched": len(hits),
         "hits_dropped": max(0, len(hits) - limit), "hits_limit": limit,
         "impact": {
@@ -682,16 +889,19 @@ def trace_query(repo, keyword, limit: int = TRACE_LIMIT):
 
 def print_trace(tr):
     """给人看的那一份。机器读 trace_query 返回的 dict（--trace 不写任何产物：只读查询）。"""
+    hits_scope = " / ".join(tr["scope"]["hits"]) or "源码根"
+    deps_scope = " + ".join(tr["scope"]["dependents"]) or "源码根"
     print(f'反查「{tr["query"]}」· 包 {", ".join(tr["packages"]) or "（无）"}')
     if not tr["packages"]:
         if tr["packages_without_lib"]:
-            print(f'  有 Dart 包（{", ".join(tr["packages_without_lib"])}）但没有 lib/——v0.1 只把 lib/')
-            print("  当成「功能住的地方」，纯 bin/tool 包查不了（不是没命中，是查不了）")
+            print(f'  有包（{", ".join(tr["packages_without_lib"])}）但没有源码根——反查只把源码根')
+            print("  当成「功能住的地方」，纯脚本包查不了（不是没命中，是查不了）")
         else:
-            print("  这个仓里没有 Dart 包（v0.1 反查只认 pubspec.yaml + lib/）——不是没命中，是没得查")
+            print("  这个仓里没有认识的包（Dart 认 pubspec.yaml + lib/，TS/JS 认 package.json + src/）")
+            print("  ——不是没命中，是没得查")
         return
     if not tr["hits"]:
-        print("  没命中：关键词在 lib/ 的路径和内容里都没出现——是没找到，不是出错")
+        print(f"  没命中：关键词在 {hits_scope} 的路径和内容里都没出现——是没找到，不是出错")
         print("  关键词是字面匹配：英文命名的代码里用中文词（如「起播」）命中不了，")
         print("  换代码里真实出现的词再试（如 play / start / launch）")
         return
@@ -713,7 +923,7 @@ def print_trace(tr):
               + (f"  （{'·'.join(tags)}）" if tags else ""))
     imp = tr["impact"]
     print(f'  改了它们会碰到 {imp["count"]} 个文件'
-          f'（反向闭包含传递依赖，范围 lib/ + tool/ + bin/；按命中的全部 {tr["hits_matched"]} 个文件算）')
+          f'（反向闭包含传递依赖，范围 {deps_scope}；按命中的全部 {tr["hits_matched"]} 个文件算）')
     for m in imp["by_module"]:
         names = ", ".join(Path(x).name for x in m["files"][:TRACE_SHOW_NAMES])
         names += " …" if len(m["files"]) > TRACE_SHOW_NAMES else ""
@@ -743,24 +953,30 @@ def print_trace(tr):
 
 def dead_references(dead_paths, texts):
     """{死码候选: {count, items, names}}。items 最多 DEAD_REF_SHOW 条，count 是全部。
-    kind：import（真 import 它却没进图，罕见）/ test（测试里点名，附最近那条 test 名）/ name（其余）。"""
+    kind：import（真 import 它却没进图，罕见）/ test（测试里点名，附最近那条 test 名）/ name（其余）。
+    名字口径按语言取（Dart 的 class/enum/… 与 TS 的顶层声明），判定不变——这只是"叫什么"。"""
     out = {}
     for rel_path in dead_paths:
         text = texts.get(rel_path) or ""
-        # "名字" = 文件名 + 它定义的符号。文件名带 .dart，避免 "gone" 这种常见词误报。
-        names = {rel_path.rsplit("/", 1)[-1]} | set(SYMBOL_RE.findall(text))
+        det = detector_for(rel_path)
+        sym = det.symbol_re if det else SYMBOL_RE
+        # "名字" = 文件名 + 它定义的符号。文件名带扩展名，避免 "gone" 这种常见词误报。
+        names = {rel_path.rsplit("/", 1)[-1]} | set(sym.findall(text))
         pats = [re.compile(r"(?<![A-Za-z0-9_])" + re.escape(n) + r"(?![A-Za-z0-9_])") for n in sorted(names)]
         hits = []
         for other, otext in texts.items():
             if other == rel_path:            # 自己提到自己不算引用（否则死码永远自证还活着）
                 continue
             lines = otext.splitlines()
-            is_test = other.endswith("_test.dart") or "/test/" in other or "/integration_test/" in other
+            other_det = detector_for(other)
+            is_test = any(f"/{d}/" in other for d in (other_det.test_dirs if other_det else ())) \
+                or other.endswith("_test.dart") or ".test." in other or ".spec." in other
             test_names = [(m.start(), m.group(1)) for m in TEST_NAME_RE.finditer(otext)] if is_test else []
             start = 0
             for no, line in enumerate(lines, 1):
                 if any(p.search(line) for p in pats):
-                    kind = "import" if DIRECTIVE_RE.match(line) else ("test" if is_test else "name")
+                    is_import = bool(other_det and any(True for _s, _ in other_det.imports(line)))
+                    kind = "import" if is_import else ("test" if is_test else "name")
                     tn = None
                     if is_test:
                         before = [n for (mpos, n) in test_names if mpos <= start + len(line)]
@@ -902,22 +1118,23 @@ def js_gate(html_path):
 
 # ---------- 单包扫描 ----------
 
-def scan_package(repo, pkg, pkg_name, analyze, fileset, owner, pkg_libs):
-    """扫一个包。fileset / owner / pkg_libs 是**全仓视角**：
-    跨包 import（package:别的包/…）也必须成边，否则"包 A 的 pages 不许 import 包 B 的 ui"
-    这类红线永远找不到违规、直接判 pass（评审判定：假的通过）。"""
-    lib = pkg / "lib"
-    if not lib.is_dir():
+def scan_package(repo, pkg, pkg_name, det, analyze, fileset, owner, registry, hints=()):
+    """扫一个包。fileset / owner / registry 是**全仓视角**：
+    跨包 import 也必须成边，否则"包 A 的 pages 不许 import 包 B 的 ui"这类红线永远找不到违规、
+    直接判 pass（评审判定：假的通过）。读法归探测器（det），判据不认识语言。"""
+    src_root = pkg / det.source_dir
+    if not src_root.is_dir():
         return None
-    lib_files = dart_files(lib)
-    if not lib_files:
+    src_files = det.files(src_root)
+    if not src_files:
         return None
-    edges, imported_by = analyze_imports(repo, pkg, lib, pkg_name, fileset, pkg_libs,
-                                         sources=lib_files)
-    main_file = (lib / "main.dart").resolve()
+    edges, imported_by = analyze_imports(repo, pkg, det, pkg_name, fileset, registry,
+                                         sources=src_files)
+    entries = [e for e in det.entries(pkg, src_root, hints) if e in fileset]
+    entry_set = set(entries)
 
-    test_roots = dart_files(pkg / "test") + dart_files(pkg / "integration_test")
-    standalone = dart_files(pkg / "tool") + dart_files(pkg / "bin")
+    test_roots = [f for d in det.test_dirs for f in det.files(pkg / d)]
+    standalone = [f for d in det.side_dirs for f in det.files(pkg / d)]
 
     # 测试的 import 也要进图：只被测试引用的文件是"黄色候选"，不是零引用孤儿。
     # （2026-12-03 koi 上抓到的真事故：category_browse_page.dart 只被两个检查脚本 import，
@@ -925,17 +1142,17 @@ def scan_package(repo, pkg, pkg_name, analyze, fileset, owner, pkg_libs):
     test_seeds = set()
     for tf in test_roots:
         text = tf.read_text(encoding="utf-8", errors="replace")
-        for m in DIRECTIVE_RE.finditer(text):
-            t = resolve_spec(tf, m.group(1), lib, pkg_name, pkg_libs)
+        for spec, _line in det.imports(text):
+            t = det.resolve(tf, spec, pkg, pkg_name, registry)
             if t in fileset:
                 test_seeds.add(t)
-    prod = bfs([main_file], edges) if main_file in fileset else set()
+    prod = bfs(entries, edges) if entries else set()
     test_reach = bfs(test_seeds, edges) if test_seeds else set()
 
     rel = lambda p: rel_repo(p, repo)
     orphans, transitive_dead, test_only = [], [], []
-    for f in lib_files:
-        if f == main_file or f in prod:
+    for f in src_files:
+        if f in entry_set or f in prod:
             continue
         if f in test_reach:
             test_only.append(f)      # 测试到得了：黄色候选，不是孤儿
@@ -944,44 +1161,42 @@ def scan_package(repo, pkg, pkg_name, analyze, fileset, owner, pkg_libs):
         else:
             transitive_dead.append(f)
 
-    clones = find_clones(lib_files, rel)
+    clones = find_clones(src_files, rel)
     human = [c for c in clones if not c["all_generated"]]
     generated = [c for c in clones if c["all_generated"]]
 
-    warnings, err = (None, None)
-    if analyze:
-        warnings, err = dart_analyze(pkg)
+    warnings, err = det.analyze(pkg, analyze)
 
     # 源码只读一次：行数、沙盘内嵌搜索都用它（别为了两个用途读两遍）
-    lib_texts = {rel(f): f.read_text(encoding="utf-8", errors="replace") for f in lib_files}
-    # 搜索用边 = 与命令行反查同一份：lib 的边已在 edges 里；脚本与测试的边在这里补上
+    src_texts = {rel(f): f.read_text(encoding="utf-8", errors="replace") for f in src_files}
+    # 搜索用边 = 与命令行反查同一份：lib/src 的边已在 edges 里；脚本与测试的边在这里补上
     # （脚本/测试不在图上，但它们是依赖者——口径不一致就会给出两个不同的波及面）
-    ext = set(lib_files) | set(standalone) | set(test_roots)
+    ext = set(src_files) | set(standalone) | set(test_roots)
     search_edges = sorted({(rel(a), rel(b)) for a, ts in edges.items() for b in ts})
     side_texts = {rel(f): f.read_text(encoding="utf-8", errors="replace")
                   for f in standalone + test_roots}     # 读一次：补边 + 死码点名共用
     for ef in standalone + test_roots:
         text = side_texts[rel(ef)]
-        for m in DIRECTIVE_RE.finditer(text):
-            t = resolve_spec(ef, m.group(1), lib, pkg_name, pkg_libs)
+        for spec, _line in det.imports(text):
+            t = det.resolve(ef, spec, pkg, pkg_name, registry)
             if t in ext and t != ef:
                 search_edges.append((rel(ef), rel(t)))
     test_files = [rel(f) for f in test_roots]
     side_files = [rel(f) for f in standalone]
 
     nodes = []
-    for f in lib_files:
+    for f in src_files:
         r = rel(f)
-        nodes.append({"id": r, "lines": len(lib_texts[r].splitlines()), "module": owner[r],
-                      "status": ("entry" if f == main_file else "orphan" if f in orphans
+        nodes.append({"id": r, "lines": len(src_texts[r].splitlines()), "module": owner[r],
+                      "status": ("entry" if f in entry_set else "orphan" if f in orphans
                                  else "dead" if f in transitive_dead else "testonly" if f in test_only else "ok")})
     edges_out = [{"source": rel(a), "target": rel(b)} for a, ts in edges.items() for b in ts]
 
     return {
-        "name": pkg_name, "root": rel(pkg),
-        "totals": {"dart_files": len(lib_files),
+        "name": pkg_name, "root": rel(pkg), "lang": det.lang,
+        "totals": {"source_files": len(src_files),
                    # 只数本包的文件：prod 会沿跨包边走，用全仓 fileset 求交会把别的包重复计进本包
-                   "reachable_from_main": len(prod & set(lib_files)),
+                   "reachable_from_main": len(prod & set(src_files)),
                    "orphans": len(orphans), "transitive_dead": len(transitive_dead),
                    "test_only": len(test_only),
                    "standalone_scripts": len(standalone)},
@@ -992,12 +1207,12 @@ def scan_package(repo, pkg, pkg_name, analyze, fileset, owner, pkg_libs):
         # 死码候选的点名清单：删之前先看"名字还活在哪儿"（import 图答不了这个）
         # 三档都要：零引用孤儿 / 传递死码 / 仅测试引用（后者的点名就是"哪个测试 import 了它"）
         "dead_references": dead_references([rel(f) for f in orphans + transitive_dead + test_only],
-                                           dict(lib_texts, **side_texts)),
+                                           dict(src_texts, **side_texts)),
         "standalone_scripts": [rel(f) for f in standalone],
         "clones_human": human, "clones_generated_count": len(generated),
         "analyzer_unused": warnings, "analyzer_error": err,
         "graph": {"nodes": nodes, "edges": edges_out},
-        "lib_texts": lib_texts, "search_edges": search_edges,
+        "lib_texts": src_texts, "search_edges": search_edges,
         "test_files": test_files, "side_files": side_files,
     }
 
@@ -1497,7 +1712,8 @@ def health_summary(findings):
     if rules.get("verdict") == "stale" and stale_bits:
         notes.append("规则/认领空转：那段保护其实不存在——那部分判不了（不是通过）")
     if not findings.get("analyzer_ran"):
-        notes.append("analyzer 没跑（--no-analyze）：没有第二双眼睛，这里空不代表无警告")
+        notes.append(f"analyzer 没跑：{findings.get('analyzer_note') or '未跑'}"
+                     f"——没有第二双眼睛，这里空不代表无警告")
     hist = findings.get("history") or {}
     if not hist.get("available"):
         notes.append(f"共变率算不了（{hist.get('reason') or '历史不可用'}）："
@@ -1508,6 +1724,8 @@ def health_summary(findings):
     if lab.get("orphan_labels"):
         notes.append(f"{len(lab['orphan_labels'])} 条标注指向已不存在的板块")
     stats = findings.get("scan_stats") or {}
+    if stats.get("outside_packages"):
+        notes.append(f"另有 {stats['outside_packages']} 个源文件不在任何包内（未分析）")
     if stats and stats.get("read_only_verified") is False:
         notes.append(f"⚠ 只读审计异常：目标仓被改动 {stats.get('target_writes')} 处")
 
@@ -1546,26 +1764,28 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     label_map = label_data["labels"] if label_data else {}
     rule_data = load_rules(rules_path, repo.name)
     fp_before = fingerprint(repo)
-    # 全仓视角的依赖图：先把所有包与它们的 lib 收齐，再逐包建边——
-    # 这样 package:别的包/… 也成边（跨包红线才判得出来），板块归属也只有一个来源。
+    # 全仓视角的依赖图：先把所有包与它们的源码根收齐，再逐包建边——
+    # 这样跨包 import 也成边（跨包红线才判得出来），板块归属也只有一个来源。
+    # 包由各自的探测器产出（Dart: pubspec+lib/，TS: package.json+src/），判定不认识语言。
     rel = lambda p: rel_repo(p, repo)
     pkg_defs = find_packages(repo)
-    # 包名 → lib 目录用于**解析**（同名包取第一个，行为可预期）；
-    # all_lib 则按包根逐个收——否则同名双包会漏掉一个包的文件，后面 owner[rel(f)] 直接 KeyError
-    pkg_libs, all_lib = {}, []
-    for p, name in pkg_defs:
-        lib = p / "lib"
-        if lib.is_dir():
-            pkg_libs.setdefault(name, lib)
-            all_lib.extend(dart_files(lib))
-    global_owner, mods_merged = assign_modules(all_lib, rel)
-    fileset = set(all_lib)
+    # 包名 → (包根, 探测器) 用于**跨包解析**（同名包取第一个，行为可预期）；
+    # all_src 则按包根逐个收——否则同名双包会漏掉一个包的文件，后面 owner[rel(f)] 直接 KeyError
+    registry, all_src = {}, []
+    for p, name, det in pkg_defs:
+        src_root = p / det.source_dir
+        if src_root.is_dir():
+            registry.setdefault(name, (p, det))
+            all_src.extend(det.files(src_root))
+    hints = root_script_hints(repo)
+    global_owner, mods_merged = assign_modules(all_src, rel)
+    fileset = set(all_src)
     # 生成物表：全仓算一次，给规则判定（枢纽候选排除）与 findings 清单共用。
     # 判据只有 is_generated 一处；这里只负责"每个文件读一次原文"。
     generated = {rel(f): is_generated(rel(f), f.read_text(encoding="utf-8", errors="replace"))
-                 for f in all_lib}
-    packages = [r for r in (scan_package(repo, p, n, analyze, fileset, global_owner, pkg_libs)
-                            for p, n in pkg_defs) if r]
+                 for f in all_src}
+    packages = [r for r in (scan_package(repo, p, n, det, analyze, fileset, global_owner, registry, hints)
+                            for p, n, det in pkg_defs) if r]
     merged_clones = sorted([c for p in packages for c in p["clones_human"]], key=lambda c: -c["span"])
     # 共变率：只读 git log。不可用就说不可用——"算不了"不许印成"没问题"（规则 20）。
     why = history_unavailable_reason(repo) if history_window else "--no-history（显式关掉了）"
@@ -1590,11 +1810,13 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
             "repo_head": git_head(repo),
         },
         "repo": str(repo), "packages": [p["name"] for p in packages],
-        # 本次扫到的 lib 文件清单（v2 起）。对比时要用它分清「这个文件被删了」和
+        # 这个仓用什么语言读的（多语言仓会有多个）——报告与页面要能说清"我读了哪些语言"
+        "languages": sorted({p["lang"] for p in packages}),
+        # 本次扫到的源文件清单（v2 起）。对比时要用它分清「这个文件被删了」和
         # 「这个文件被修好了」——只看死码名单，两者都表现为"不在名单里"，那是两件相反的事。
-        "files": sorted(rel(f) for f in all_lib),
+        "files": sorted(rel(f) for f in all_src),
         "totals": {k: sum(p["totals"][k] for p in packages)
-                   for k in ("dart_files", "reachable_from_main", "orphans",
+                   for k in ("source_files", "reachable_from_main", "orphans",
                              "transitive_dead", "test_only", "standalone_scripts")},
         "orphans": [o for p in packages for o in p["orphans"]],
         "transitive_dead": [d for p in packages for d in p["transitive_dead"]],
@@ -1611,7 +1833,11 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
         "analyzer_unused": [w for p in packages for w in (p["analyzer_unused"] or [])],
         "analyzer_error": next((p["analyzer_error"] for p in packages if p["analyzer_error"]), None),
         "analyzer_ran": analyze,   # 边界规则20：没跑 analyze 时报告必须说"没跑"，不许冒充"无警告"
-        "per_package": [{k: p[k] for k in ("name", "root", "totals", "analyzer_error")} for p in packages],
+        # 没跑的原因要如实写：是用户关掉了，还是这个仓没有 Dart 包（analyzer 是 Dart 专属）
+        "analyzer_note": (None if (analyze and any(det.lang == "dart" for _, _, det in pkg_defs))
+                          else ("--no-analyze 显式关掉了" if not analyze
+                                else "这个仓没有 Dart 包（analyzer 只跟 Dart）")),
+        "per_package": [{k: p[k] for k in ("name", "root", "lang", "totals", "analyzer_error")} for p in packages],
     }
     all_nodes = [n for p in packages for n in p["graph"]["nodes"]]
     mods = {}
@@ -1665,27 +1891,26 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     # koi 的 agent 反馈："ui ↔ pages 那个环，我 grep 了三次才定位到唯一的反向边。
     # 只报'你有个环'，等于把工作退回给我。" 所以这里逐条试删，只留"删完环就断"的那几条。
     file_ctx = {}
-    for p, name in pkg_defs:
-        lib = p / "lib"
-        if not lib.is_dir():
+    for p, name, det in pkg_defs:
+        src_root = p / det.source_dir
+        if not src_root.is_dir():
             continue
-        for f in dart_files(lib):
-            file_ctx[rel(f)] = (f, lib, name)
+        for f in det.files(src_root):
+            file_ctx[rel(f)] = (f, p, name, det)
 
     def import_site(src_rel, dst_rel):
         ctx = file_ctx.get(src_rel)
         if not ctx:
             return None
-        src_abs, lib, name = ctx
+        src_abs, pkg_root, name, det = ctx
         try:
             text = src_abs.read_text(encoding="utf-8", errors="replace")
         except OSError:
             return None
-        for m in DIRECTIVE_RE.finditer(text):
-            t = resolve_spec(src_abs, m.group(1), lib, name, pkg_libs)
+        for spec, line in det.imports(text):
+            t = det.resolve(src_abs, spec, pkg_root, name, registry)
             if t is not None and rel(t) == dst_rel:
-                return {"file": src_rel, "line": text.count("\n", 0, m.start()) + 1,
-                        "import": m.group(1).strip()}
+                return {"file": src_rel, "line": line, "import": spec}
         return None
 
     mod_edges = defaultdict(list)
@@ -1745,12 +1970,20 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     fp_after = fingerprint(repo)
     changed = sorted(k for k in set(fp_before) | set(fp_after)
                      if fp_before.get(k) != fp_after.get(k))
+    # 不在任何包内的源文件（npm 仓根 scripts/、散落的示例）：没分析就是没分析，
+    # 报出数来（规则 18），不让读者以为"扫过了、没死码"。
+    # 口径 = **真扫过的包**的根：根 package.json 没 src/ 时它不产生分析，也不能把整仓都算成"包内"。
+    pkg_roots = [repo / p["root"] for p in packages]
+    outside = [f for f in all_source_files(repo)
+               if not any(f.is_relative_to(r) for r in pkg_roots)]
     findings["scan_stats"] = {
         "files_fingerprinted": len(fp_before),
         "bytes_read_est": sum(v[0] for v in fp_before.values()),
         "target_writes": len(changed),
         "changed_files": changed[:20],
         "read_only_verified": not changed,
+        "outside_packages": len(outside),
+        "outside_packages_files": sorted(rel_repo(f, repo) for f in outside)[:10],
     }
     # 健康摘要放在最后算：它要读 labels / rules / history / scan_stats 这些"判得了没有"的字段，
     # 少一个就会把"判不了"印成"没问题"（规则 20）。它只是派生视图，不进 diff。
@@ -1855,7 +2088,8 @@ def main():
         sys.exit(str(e))
 
     t = f["totals"]
-    print(f"dart 文件 {t['dart_files']} | main 可达 {t['reachable_from_main']} | 独立脚本 {t['standalone_scripts']}")
+    print(f"源文件 {t['source_files']}（{', '.join(f['languages']) or '无'}）"
+          f" | main 可达 {t['reachable_from_main']} | 独立脚本 {t['standalone_scripts']}")
     print(f"孤儿(零引用) {t['orphans']} | 传递死码 {t['transitive_dead']} | 仅测试引用 {t['test_only']}")
     _refs = {k: v for k, v in (f.get("dead_references") or {}).items() if v.get("count")}
     if _refs:
@@ -1917,8 +2151,15 @@ def main():
             print("  判定 stale：有红线/认领指向已不存在的板块或信号——那部分判不了（不是通过）")
     if f["analyzer_error"]:
         print(f"analyzer: {f['analyzer_error']}")
-    else:
+    elif f["analyzer_ran"]:
         print(f"analyzer unused 警告 {len(f['analyzer_unused'])}")
+    else:
+        print(f"analyzer: 没跑（{f.get('analyzer_note') or '未跑'}）——不代表无警告")
+    _out_n = (f.get("scan_stats") or {}).get("outside_packages") or 0
+    if _out_n:
+        print(f"另有 {_out_n} 个源文件不在任何包内（未分析）："
+              + "、".join((f["scan_stats"].get("outside_packages_files") or [])[:3])
+              + ("…" if _out_n > 3 else ""))
     if f.get("diff"):
         print_diff(f["diff"])
     print(f"输出 -> {out_dir}")

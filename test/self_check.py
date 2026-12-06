@@ -9,6 +9,7 @@ vibe-lens 自检（quick-test）：对已知夹具跑扫描器，逐项断言期
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -32,7 +33,7 @@ def check(name, cond, detail=""):
 f = vibe_lens.scan(FIXTURE, Path(tempfile.mkdtemp()) / "fixture", analyze=False)
 t = f["totals"]
 
-check("夹具共 7 个 dart 文件（5 + 死码链 2）", t["dart_files"] == 7, str(t))
+check("夹具有 7 个源文件（5 + 死码链 2）", t.get("source_files") == 7, str(t))
 check("main 可达 4（main/live/dup_a/dup_b）", t["reachable_from_main"] == 4, str(t))
 check("孤儿 = dead_a + orphan（零引用）",
       f["orphans"] == ["lib/dead_a.dart", "lib/orphan.dart"], str(f["orphans"]))
@@ -100,6 +101,81 @@ check("同一簇内不重复报同一段，且每条行数 == span", dup_ok, "; 
 
 check("出厂语法门（产品沙盘 JS 可编译）", f.get("_gate") == [], str(f.get("_gate")))
 
+# ---- TS/JS 探测器（池 4）：换一门语言，判据一个都不动 ----
+# 为什么先写这一段：Dart 能用档是"读 pubspec + lib/"，TS 是另一套读法（package.json + src/、
+# import 语法、.js→.ts 映射、裸包名跨包）。这一节不验新判据，只验"同一份判据在另一门语言上
+# 给出同样的答案"——所以每格都拿已知答案钉死。
+_ts_fix = ROOT / "testdata" / "fixture-ts"
+_ts_out = Path(tempfile.mkdtemp()) / "out"
+f_ts = vibe_lens.scan(_ts_fix, _ts_out, analyze=False,
+                      labels_path=Path(tempfile.mkdtemp()) / "l.json",
+                      rules_path=Path(tempfile.mkdtemp()) / "r.json")
+_tt = f_ts["totals"]
+_ts_graph = json.loads((_ts_out / "graph.json").read_text(encoding="utf-8"))
+_ts_edges = {(e["source"], e["target"]) for e in _ts_graph["edges"]}
+check("TS：两个 npm workspace 包，名字取自 package.json（不是目录名）",
+      f_ts["packages"] == ["@tsfix/app", "@tsfix/core"], str(f_ts["packages"]))
+check("TS：源文件只算包内源码（node_modules/ 与 dist/ 里的 .ts 不算）",
+      _tt.get("source_files") == 14, str(_tt))
+check("名字换了：totals 只有 source_files，不再有 dart_files（一件事一个表示）",
+      "source_files" in _tt and "dart_files" not in _tt, str(sorted(_tt)))
+check("TS：入口两条路都算数（package.json 的 main + 根 scripts 按路径点名的 cli.ts）",
+      sorted(n["id"] for n in _ts_graph["nodes"] if n["status"] == "entry")
+      == ["packages/app/src/cli.ts", "packages/app/src/index.ts", "packages/core/src/index.ts"],
+      str([(n["id"], n["status"]) for n in _ts_graph["nodes"] if n["status"] == "entry"]))
+check("TS：三种相对写法都成边（./x.ts / ./x.js→x.ts / ./dir→dir/index.ts）",
+      ("packages/app/src/chain_a.ts", "packages/app/src/chain_b.ts") in _ts_edges
+      and ("packages/app/src/uses_dir.ts", "packages/app/src/lib/index.ts") in _ts_edges,
+      str(sorted(_ts_edges)))
+check("TS：跨包 import（@tsfix/core）成边，收到那个包的 main",
+      ("packages/app/src/index.ts", "packages/core/src/index.ts") in _ts_edges, str(sorted(_ts_edges)))
+check("TS：export … from 与 export type … from 也是边（core/index → core/x.ts）",
+      ("packages/core/src/index.ts", "packages/core/src/x.ts") in _ts_edges, str(sorted(_ts_edges)))
+check("TS：死码三态各就各位（孤儿 2 / 传递死码 1 / 仅测试引用 1）",
+      f_ts["orphans"] == ["packages/app/src/chain_a.ts", "packages/app/src/orphan.ts"]
+      and [d["file"] for d in f_ts["transitive_dead"]] == ["packages/app/src/chain_b.ts"]
+      and f_ts["test_only"] == ["packages/app/src/only_tests.ts"],
+      f"orphans={f_ts['orphans']} transitive={f_ts['transitive_dead']} test_only={f_ts['test_only']}")
+check("TS：克隆检测照旧（dup_a ↔ dup_b，8 行跨文件）",
+      len([c for c in f_ts["clones_human"] if c["cross_file"]]) == 1,
+      str([(c["id"], c["span"]) for c in f_ts["clones_human"]]))
+check("TS：板块 = 目录，小目录（lib/、generated/）收拢进 src",
+      [m["module"] for m in f_ts["modules"]] == ["packages/app/src", "packages/core/src"],
+      str([m["module"] for m in f_ts["modules"]]))
+check("TS：生成物打标同一把尺子（路径里带 /generated/）",
+      f_ts["generated_files"] == ["packages/app/src/generated/gen_contract.ts"],
+      str(f_ts["generated_files"]))
+check("TS：只读审计把 .ts 与 package.json 也算进指纹（否则「写 0 字节」是空头支票）",
+      f_ts["scan_stats"]["files_fingerprinted"] == 18 and f_ts["scan_stats"]["read_only_verified"],
+      str(f_ts["scan_stats"]))
+_th = f_ts.get("health") or {}
+_tnum = {n.get("key"): n for n in _th.get("numbers") or []}
+check("TS：健康摘要照旧（死码 4 · 重复 1 · 结构 0 且红线未测）",
+      (_tnum.get("dead") or {}).get("value") == 4 and (_tnum.get("dup") or {}).get("value") == 1
+      and (_tnum.get("risk") or {}).get("value") == 0
+      and (_tnum.get("risk") or {}).get("unmeasured") == ["redline"],
+      str({k: (v.get("value"), v.get("level")) for k, v in _tnum.items()}))
+check("TS：反查也是同一套（命中 + 受影响测试）",
+      [h["file"] for h in vibe_lens.trace_query(_ts_fix, "ONLY_TESTS")["hits"]]
+      == ["packages/app/src/only_tests.ts"]
+      and vibe_lens.trace_query(_ts_fix, "ONLY_TESTS")["impact"]["tests"]
+      == ["packages/app/test/app.test.ts"],
+      str(vibe_lens.trace_query(_ts_fix, "ONLY_TESTS")["impact"]))
+# 多语言仓（README 承诺的"统一模型 + 分区同图"）：两门语言的包放进同一个仓，判据共用一份图。
+_mix = Path(tempfile.mkdtemp()) / "mixedrepo"
+shutil.copytree(FIXTURE, _mix / "dartpkg")
+shutil.copytree(_ts_fix, _mix / "tsrepo")
+f_mix = vibe_lens.scan(_mix, Path(tempfile.mkdtemp()) / "out", analyze=False,
+                       labels_path=Path(tempfile.mkdtemp()) / "l.json",
+                       rules_path=Path(tempfile.mkdtemp()) / "r.json")
+check("多语言仓：Dart 与 TS 分区同图（两门语言一起扫，判据共用一份边）",
+      f_mix["languages"] == ["dart", "ts"]
+      and f_mix["totals"]["source_files"] == 21
+      and {"fixture_app", "@tsfix/app", "@tsfix/core"} <= set(f_mix["packages"]),
+      f"langs={f_mix.get('languages')} files={(f_mix.get('totals') or {}).get('source_files')} "
+      f"pkgs={f_mix.get('packages')}")
+shutil.rmtree(_mix.parent, ignore_errors=True)
+
 # ---- 死码分类：只被测试引用的文件必须是"黄色候选"，不许当成零引用孤儿 ----
 # 2026-12-03 在 koi 上抓到的真事故：category_browse_page.dart 只被两个检查脚本 import，
 # 却被报成"零引用孤儿"（红）。根因是测试的 import 根本没进图，所以 test_only 永远是 0。
@@ -121,7 +197,6 @@ check("只被测试引用 = 黄色候选（不是零引用孤儿）",
 
 # 只读边界（边界 6 / 规则 10）：产物目录落在目标仓内必须被拒——
 # 体检仪不咬病人；把它变成机器判据，不靠"我记得只读"的自觉。
-import shutil
 tmp = Path(tempfile.mkdtemp())
 shutil.copytree(FIXTURE, tmp / "fixture")
 inside = (tmp / "fixture") / "_out_guard"
@@ -273,7 +348,7 @@ want_gen = ["lib/contract_types.dart", "lib/generated/gen_contract.dart",
 check("生成物打标：路径 /generated/ 与头部 GENERATED 都算（标记只认前 3 行、大小写不猜）",
       f_g.get("generated_files") == want_gen, str(f_g.get("generated_files")))
 check("打标不等于过滤：生成物仍在扫描里（总数不变，只是不进人工枢纽）",
-      f_g["totals"]["dart_files"] == 22, str(f_g["totals"]))
+      f_g["totals"].get("source_files") == 22, str(f_g["totals"]))
 gen_hubs = {h["file"]: h["fan_in"] for h in f_g["rules"].get("hubs_generated") or []}
 sig_hubs = [s["file"] for s in f_g["signals"] if s["kind"] == "hub"]
 check("枢纽候选默认排除生成物，生成物枢纽单列（扇入照样报出来）",
@@ -994,7 +1069,7 @@ if hasattr(vibe_lens, "evaluate_rules"):
         f_dup = vibe_lens.scan(dup_root, Path(tempfile.mkdtemp()) / "out", analyze=False,
                                labels_path=Path(tempfile.mkdtemp()) / "labels.json",
                                rules_path=Path(tempfile.mkdtemp()) / "rules.json")
-        dup_ok = f_dup["totals"]["dart_files"] == 6 and len(f_dup["modules"]) >= 2
+        dup_ok = f_dup["totals"].get("source_files") == 6 and len(f_dup["modules"]) >= 2
     except KeyError:
         dup_ok = False
     check("同名双包不崩、两边的文件都算进来（否则 owner 查不到会 KeyError）", dup_ok)

@@ -115,7 +115,7 @@
     <div id="rules"></div>
     <h2>▍结构标识（环 / 枢纽——认领过的会标出来）</h2>
     <div id="structs"></div>
-    <h2>▍analyzer 眼线（dart analyze 独立举报）</h2>
+    <h2>▍analyzer 眼线（dart analyze 独立举报；TS 仓暂无等价眼线）</h2>
     <div id="ans"></div>
     <h2>▍板块体量<span id="labcov" style="float:right;letter-spacing:0;color:var(--dim)"></span></h2>
     <div class="bars" id="bars"></div>
@@ -137,7 +137,7 @@ window.addEventListener("error", e => { const d = document.createElement("div");
 document.getElementById("stamp").textContent = "快照 " + STAMP.built + " · " + F.repo.split(/[\\/]/).pop();
 // ---- 顶栏只留规模与只读审计：威胁数字统一搬到健康摘要里，一件事只有一个表示 ----
 document.getElementById("scale").textContent =
-  `规模 ${F.totals.dart_files} 文件 · 可达 ${F.totals.reachable_from_main}`;
+  `规模 ${F.totals.source_files} 文件 · 可达 ${F.totals.reachable_from_main}`;
 // ---- 只读审计：把"对目标仓零写入"变成每次可见的数字（边界 6）----
 if (F.scan_stats) {
   const SS = F.scan_stats;
@@ -270,7 +270,7 @@ function kickoffBrief(){
   const t = F.totals, name = F.repo.split(/[\\/]/).pop();
   const L = [];
   L.push(`【项目开工简报 · ${name}】由 vibe-lens 静态体检生成（import 图可达性 + ≥8 行逐字克隆检测）。候选制：只指认现场，判定权在你；动每一处前先确认，反射/动态入口要人工排除。`);
-  L.push(`规模：${t.dart_files} 个 dart 文件，入口可达 ${t.reachable_from_main}` + (t.test_only ? `，仅测试引用 ${t.test_only}` : "") + "。");
+  L.push(`规模：${t.source_files} 个源文件（${(F.languages || []).join(", ") || "?"}），入口可达 ${t.reachable_from_main}` + (t.test_only ? `，仅测试引用 ${t.test_only}` : "") + "。");
   const coTxt = c => {
     const cc = c.co_change || {};
     if (cc.rate == null) return "（共变率无样本）";
@@ -377,7 +377,7 @@ function kickoffBrief(){
   }
   L.push(F.analyzer_ran
     ? `analyzer 独立眼线：${(F.analyzer_unused || []).length ? (F.analyzer_unused.length + " 条 unused 警告（明细 findings.json）") : "无警告"}。`
-    : "analyzer 独立眼线：未跑（--no-analyze），不代表无警告。");
+    : `analyzer 独立眼线：没跑（${F.analyzer_note || "未跑"}），不代表无警告。`);
   L.push("明细数据：本页同目录 findings.json（全部数字与区间）/ graph.json（点线原始数据）。");
   if (F.scan_stats) {
     const ss = F.scan_stats;
@@ -667,7 +667,7 @@ document.querySelectorAll("#structs .cluster").forEach(el => el.addEventListener
 // ---- analyzer 眼线：dart analyze 的独立举报（与图判据互不替代）----
 const anBox = document.getElementById("ans");
 if (!F.analyzer_ran) {
-  anBox.innerHTML = "<div class='hint'>未跑 dart analyze（--no-analyze）——独立眼线没上岗，这里空不代表无警告</div>";
+  anBox.innerHTML = `<div class='hint'>analyzer 没跑（${F.analyzer_note || "未跑"}）——独立眼线没上岗，这里空不代表无警告</div>`;
 } else {
   const warns = F.analyzer_unused || [];
   anBox.innerHTML = warns.length ? warns.map((w,i)=>{

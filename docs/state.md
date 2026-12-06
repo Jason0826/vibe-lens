@@ -1,6 +1,6 @@
 # state.md — vibe-lens 接手须知
 
-> 最后核对：2026-12-05 23:25 · **v0.2.0**（健康摘要落地；门禁数字都是本机实测，见 §基线）
+> 最后核对：2026-12-06 13:55 · **v0.3.0**（TS/JS 第一门产品级语言；门禁数字都是本机实测，见 §基线）
 
 ## 新会话怎么开工（先读这三段，其余按需）
 
@@ -23,11 +23,17 @@
 
 ## 现在到哪了
 
+**v0.3.0（2026-12-06）**：**TS/JS 成为第一门产品级语言**（池 4）。加语言不是加判据——死活 / 克隆 /
+环 / 规则 / 反查 / 摘要全都只吃「文件 + 边」，所以这一版只加了**语言探测器**（`DETECTORS` 一处声明：
+包标记 / 源码根 / 入口 / import 语法 / 解析 / 符号名）。Dart 仓数字与上一版逐项相同（旧版脚本
+在同一个 koi 上并跑比对过）。`totals.dart_files` → **`source_files`**、`SCHEMA_VERSION` 2→3
+（旧产物直接拒比，重扫两次即可）。诚实项：包外源文件报数未分析、analyzer 没跑要写清原因。
+自检 **130 项**（115 → 130，TS 夹具 15 条 + 多语言仓 1 条）。
+
 **v0.2.0（2026-12-05）**：**打开 3 秒就知道先看哪**。`findings.health` = 三个数字（死码 / 重复 /
 结构，各带分量，总数=分量和）+ 最该看的三个点（红线 > 空转 > 死码 > 重复 > 环 > 枢纽，每个点能点中图）
 + `notes`（判不了的事：没立红线、analyzer 没跑、共变率算不了、板块没标注）。产品侧顶栏换成
 「体检摘要」带，原来四个裸计数退场（一件事一个表示）。判据核心一个字节没改（变异 7/7 不变）。
-自检 **115 项**（99 → 115）。
 
 **v0.1.1（2026-12-05）**：第一个有版本号的快照，已推 `git@github.com:Jason0826/vibe-lens.git`，
 tag `v0.1.1`。
@@ -52,41 +58,55 @@ tag `v0.1.1`。
 生成物不是人工枢纽（A1 认领仍生效）· koi 6 个克隆簇里 4 个是"长得像"不是重复 · 那个黄色候选
 `category_browse_page.dart` 有 6 处点名、是活代码。
 
-## 下一件（候选池 5 已落地，剩下的按自己的节奏）
+## 下一件（池 4 已落地；TS 的第二刀按真实痛点排）
 
-1. **候选池 4 TS 产品级** —— soulbridge 当狗粮，v1 验收线③的载体（最大的一件）
-2. 摘要的下一步（**不是承诺，只是想到的两点**）：`--diff` 接进摘要（"比上次多看了什么"）、
-   数字点开能跳到右栏对应段落——现在只有"三个点"可点
-3. 挂账未做：`dead_references` 只扫本包（跨包同名不查，输出里已写 scope）；**CI 没接**——
-   **CI 没接**——`compileall + self_check` 在 Linux 上没实跑过，按"没跑过的不算数"，
+1. **TS 的第二刀**（池 4 的收口，不是新方向）：
+   - **包外源文件**：npm 仓根 `scripts/*.mjs`（soulbridge 有 117 个）现在只报数不分析——
+     它们是"依赖者"，不接进来，改一个共享模块看不出会波及哪些脚本（与 koi 那条
+     "反向图必须覆盖 tool/bin"同源）；
+   - **TS 的独立眼线**：`tsc --noEmit` 等价于 `dart analyze`（要定"运行失败/超时/没装"三种说法）；
+   - CommonJS 动态 `require(path.join(...))` 解析不了（已写进诚实条款，先不追）
+2. **候选池 6 趋势对比**：比上次多了什么少了什么（`--diff` 已有底子，差"把差异说成人话"）
+3. **候选池 4 的验收线**：v1 ③"TS 同档"现在能拿 soulbridge 逐项比对（koi 有的能力它都有，
+   只差 analyzer 眼线）——要不要把它写成 `v1-status` 式的一条检查，等你说
+4. 挂账未做：`dead_references` 只扫本包（跨包同名不查，输出里已写 scope）；**CI 没接**——
+   `compileall + self_check` 在 Linux 上没实跑过，按"没跑过的不算数"，
    接之前要先在 docker/act 里干跑一次，别往仓库里塞一个没验过的 workflow
 
 ## 判据与命令
 
 ```powershell
-python src/vibe_lens.py --version      # vibe-lens 0.2.0（版本号只在代码里声明一次）
+python src/vibe_lens.py --version      # vibe-lens 0.3.0（版本号只在代码里声明一次）
 python -m compileall -q src test       # 语法
-python test/self_check.py              # 115 项 / 11.7–12.0 秒（含两个真建 git 仓的夹具）
-python test/mutate_check.py            # 7 变异必须全红（活的判据看守，约 30–110 秒随负载）
-python src/vibe_lens.py --repo ..\koi --no-analyze
+python test/self_check.py              # 130 项 / 12.7–14.4 秒（含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具）
+python test/mutate_check.py            # 7 变异必须全红（活的判据看守，约 30–115 秒随负载）
+python src/vibe_lens.py --repo ..\koi --no-analyze          # Dart：122 文件（2026-12-06 13:51）
+python src/vibe_lens.py --repo ..\soulbridge --no-analyze   # TS：37 源文件 / 5 板块
 python src/vibe_lens.py --repo ..\koi --no-analyze --diff out\koi\findings.json   # 和上一次比
 python src/vibe_lens.py --repo ..\koi --no-analyze --history-window 50            # 共变率看多长历史
 ```
 
 红线：任何新能力**先写断言看见红**再实现；改判据核心要跑变异；改 `src/template.html` 要无头截图双验
-（正常 + `#selftest`，新增的摘要带再验一张 `#selftest-health`）。
+（正常 + `#selftest`，摘要带再验一张 `#selftest-health`）；**加语言只许加探测器，不许碰判据**。
 
 ## 基线（带取数时刻，会漂——**引用前先重扫**）
 
-2026-12-05 23:15 扫 koi（HEAD `e4433ac`）：**118 文件 / 0 孤儿 / 0 传递死码 / 1 仅测试引用
+2026-12-06 13:51 扫 koi（HEAD `4640b27`）：**122 源文件 / 0 孤儿 / 0 传递死码 / 1 仅测试引用
 （`engine_command.dart`，名字还出现在 `test/engine_command_check.dart:12`）/
 5 人工克隆簇（一起改 2 + 各自演进 3）+ 1 生成物簇 / 生成物文件 2 个 / 17 板块（职责标注 16/17，
-未标注 `ui/lib/src/core/runtimes`）/ 结构标识 待处理 3 + 已认领 4 + **空洞认领 1（A4：`koi_client.dart`
-扇入已掉到 10 以下）** / verdict **stale** / 2 条红线 0 违规 / 只读审计 258 文件指纹一致 / 沙盘内嵌 1.1 MB**。
-扫描耗时 **4.1 秒**（12-03 是 3.0 秒、12-05 22:42 是 16.3 秒：文件数 105→118，`git log -L` 的 200 次
-调用随负载与缓存浮动）。**健康摘要（本次新增）**：死码 1 · 重复 5 簇（一起改 2 / 各走各的 3）·
-结构 3 处（红线 0 / 环 2 / 枢纽 1）；三个点 = 空转的认领 A4 → `engine_command.dart` 死码 →
-`local_stack.dart` 9 行重复（共变 50%）；备注 3 条（认领空转、analyzer 没跑、1/17 板块没标注）。
+未标注 `ui/lib/src/core/runtimes`）/ 结构标识 待处理 4 + 已认领 4 + **空洞认领 1（A4：`koi_client.dart`
+扇入已掉到 10 以下）** / verdict **stale** / 2 条红线 0 违规 / 只读审计 **355 文件指纹** /
+包外源文件 **89** 个未分析（`contract/tools/*.mjs`、`gates/*.mjs` 等，已报数）/ 沙盘内嵌 1.1 MB**。
+扫描耗时 **17.2 秒**（12-03 是 3.0 秒、12-05 23:15 是 4.1 秒：随负载与 `git log -L` 缓存浮动）。
+**健康摘要**：死码 1 · 重复 5 簇（一起改 2 / 各走各的 3）· 结构 4 处（红线 0 / 环 3 / 枢纽 1）；
+三个点 = 空转的认领 A4 → `engine_command.dart` 死码 → `local_stack.dart` 9 行重复（共变 50%）。
+**12-05 23:15 → 12-06 13:51 的差（118→122 文件、待处理 3→4、扇入 43→44）来自 koi 自己的提交**
+（另一个会话在改），不是这次加语言造成的——同一棵树上用旧版脚本并跑，数字逐项相同。
+
+**TS 狗粮（2026-12-06 13:48，soulbridge）**：37 源文件（`packages/{core,cli}/src`）/ 5 板块 /
+1 仅测试引用（`packages/core/src/affect/rules.ts`——确实只有测试在用）/ 3 克隆簇（一起改 0）/
+2 个板块环（core/src ↔ affect、core/src ↔ storage）+ 1 个枢纽（`types.ts` 扇入 16）/
+117 个包外文件未分析（根 `scripts/`、`_scratch/` 等，已报数）/ `verdict` 未声明（还没立红线）。
 
 两个"该谁处理"的活口，新会话可直接接着做（都属于 koi 侧，不是 vibe-lens 的 bug）：
 

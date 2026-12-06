@@ -3,6 +3,44 @@
 > 给人读的版本账。**版本号只有一个权威**：`src/vibe_lens.py` 的 `VERSION`；
 > 本文件顶部必须与它一致——`test/self_check.py` 每次都会对账，两处各写一遍会当场红。
 
+## [0.3.0] — 2026-12-06
+
+**TS/JS 成为第一门产品级语言**（候选池 4）。加语言不是加判据：死活 / 克隆 / 环 / 规则 /
+反查 / 健康摘要全部只吃「文件 + 边」，所以这一版只加了两个**探测器**（一门语言一套读法），
+判据一个字节没改——Dart 仓的数字与上一版逐项一致（koi 2026-12-06 13:51 复验：122 文件 /
+0 孤儿 / 0 传递死码 / 1 仅测试引用 / 5 人工克隆簇 / 待处理 4 / 生成物枢纽扇入 44，与旧版逐项相同）。
+
+### 新增
+
+- **可插拔语言探测器**（`DETECTORS` 一处声明）：包标记、源码根、测试/脚本目录、入口、
+  import 语法、解析、符号名。Dart = `pubspec.yaml` + `lib/` + `package:` 解析；
+  TS/JS = `package.json` + `src/`。
+- **TS/JS 的读法**：`import … from` / `export … from` / `import type` / `import('x')` /
+  `require('x')` 都算边；`./x.js → x.ts`（NodeNext 的真实写法）；`./dir → dir/index.ts`；
+  裸包名先认本仓 workspace 包（`@scope/name`，可带子路径），认不到就是外部依赖。
+- **入口两条路**：`package.json` 的 `main`/`module`/`exports`/`bin` + `src/index.*` 约定 +
+  **根 `scripts` 里按路径点名的脚本**（`node packages/cli/src/cli.ts demo`）——不认最后这条，
+  会被报成一堆假孤儿死码。
+- **诚实计数**：不在任何包内的源文件（npm 仓根 `scripts/`、`_scratch/` 等）**报出数**
+  （`scan_stats.outside_packages` + 摘要备注），不假装扫过；analyzer 没跑时写明原因
+  （`analyzer_note`：用户关掉了 / 这个仓没有 Dart 包）。
+
+### 形状变更（`SCHEMA_VERSION` 2 → 3）
+
+- `totals.dart_files` → **`totals.source_files`**（同一字段不能再叫 dart；一件事一个表示）
+- 新增 `languages`（这个仓用哪几门语言的探测器读的）、`per_package[].lang`、`analyzer_note`、
+  `scan_stats.outside_packages(_files)`
+- 因为键名变了，`--diff` 与旧产物（v2）**直接拒比**（口径不同不许硬比）——重扫两次即可比
+
+### 工程
+
+- 自检 **115 → 130 项**（新增 TS 夹具 `testdata/fixture-ts` 15 条：workspace 包名 / 源文件范围 /
+  三种相对写法 / 跨包边 / 入口两条路 / 死码三态 / 克隆 / 板块收拢 / 生成物 / 只读审计指纹 /
+  健康摘要 / 反查；另加 totals 改名与"多语言仓分区同图"两条）
+- 变异看守 7/7（判据核心未动）
+- soulbridge 狗粮（2026-12-06 13:48，37 源文件 / 5 板块）：1 个仅测试引用（`affect/rules.ts`）·
+  3 个克隆簇（一起改 0）· 2 个板块环 + 1 个枢纽（`types.ts` 扇入 16）· 117 个包外文件未分析（已报数）
+
 ## [0.2.0] — 2026-12-05
 
 **打开 3 秒就知道先看哪**：把一份 findings 压成「三个数字 + 最该看的三个点」，

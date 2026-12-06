@@ -49,7 +49,7 @@ python src/vibe_lens.py --repo <路径> --history-window 200
 | 文件 | 是什么 |
 |---|---|
 | `<仓库名>-map.html` | 全景沙盘（B2 HUD 脸）：模块=框、文件=点（大小=行数），**填充色=死活**（绿入口/蓝活/红死码候选/黄仅测试引用），**橙圈=参与克隆**（脉冲），线=import；板块框上带**职责短名**（已标注的板块，整句在右栏/信息卡）。顶栏：规模 + 只读审计徽章（读 N 文件 · 写目标仓 0 字节）+快照时间戳+「📋 项目开工单」按钮（一键生成整仓简报：规模/克隆现场带行号区间/死码候选/环/板块职责/未标注清单/明细指针，开工前整段复制给 agent）；**顶栏下方是「体检摘要」带**（三个数字 + 最该看的三个点，点一下落到图上）；右栏威胁清单（点击聚焦现场+问题单）、死码与黄色候选清单、analyzer 眼线、板块体量（每块带职责，标题右侧是"职责已标注 N/M"）、未标注板块的一键递给 agent 请求。URL 带 `#selftest` 自动点右栏第一个威胁、`#selftest-health` 自动点摘要里第一个能落图的点（无头验交互用） |
-| `findings.json` | 全部数字与明细（孤儿/传递死码/克隆簇/analyzer 警告/板块汇总 modules（含 label/label_by/label_at）/结构异常 structure 环/只读审计 scan_stats/标注覆盖 labels（labeled·total·unlabeled·orphan_labels）），供机器与后续轮次比对 |
+| `findings.json` | 全部数字与明细（孤儿/传递死码/克隆簇/analyzer 警告/板块汇总 modules（含 label/label_by/label_at）/结构异常 structure 环/只读审计 scan_stats（含包外文件计数）/标注覆盖 labels（labeled·total·unlabeled·orphan_labels）/健康摘要 health/语言 languages），供机器与后续轮次比对 |
 | `graph.json` | 图的原始数据（节点/边；节点带板块归属 module 字段），给未来的时间线与运行时透视用 |
 
 反查（`--trace`）**不产出文件**：它不扫描、不算克隆、不跑 analyze，只读 import 图并把答案打到屏幕上（`--trace-json` 打到 stdout）。所以它随时能问，不污染 `out/`。
@@ -115,7 +115,18 @@ python src/vibe_lens.py --repo <路径> --history-window 200
     页面明说"只搜路径"——降级不静默
 不能  改了名字/换顺序的"相似逻辑"（v1 换 token 级）
 不能  文件内死函数的完整覆盖（借 dart analyze 的 unused_*/dead_code，间接报告）
-只扫  Dart/Flutter 包；Java / TS / 运行时透视在路线图上
+能  TS/JS 包（`package.json` + `src/`）：`import … from` / `export … from` / `import type` /
+    `import('x')` / `require('x')` 都算边；`./x.js → x.ts`（NodeNext 的真实写法）、`./dir → dir/index.ts`；
+    裸包名先认本仓 workspace 包（`@scope/name`，可带子路径），认不到就是外部依赖
+能  TS 入口三条路：`package.json` 的 main/module/exports/bin、`src/index.*` 约定、
+    **根 scripts 按路径点名**（`node packages/cli/src/cli.ts demo`）——不认最后这条会报出一堆假死码
+不能  **包外的源文件不分析**（npm 仓根 `scripts/`、`_scratch/` 这类）：会**报数**
+    （`scan_stats.outside_packages` + 摘要备注），不假装扫过
+不能  TS 没有 analyzer 等价眼线（`dart analyze` 是 Dart 专属）：报告写「analyzer 没跑」并说清原因
+不能  CommonJS 的 `require` 只认字面量；`require(path.join(...))` 这种算出来的路径解析不了
+半能  枢纽阈值是工具默认（源码根内被 ≥10 个文件直接 import），不是被测仓的真理——大了就认领，小了就等
+只扫  Dart/Flutter 包（`pubspec.yaml` + `lib/`）与 TS/JS 包（`package.json` + `src/`）；
+    Java / 运行时透视在路线图上
 未证  报得准不准（假阳性率零数据）——"能抓"已变异验证且牙齿常驻看守（test/mutate_check.py），"报的都该删"未测
 未证  反射/字符串路由等动态入口会不会被误判成死码——动人家代码前先问 agent
 不做  内置模型：判定必须可复算，所以工具本身不调用任何模型（建议层在候选池 14，且永进不了判定层）；
@@ -228,6 +239,9 @@ python src/vibe_lens.py --repo <路径> --history-window 200
 2  token 级克隆 抓"改了名字的复制粘贴"，配白名单防噪音
 3  精确率验证   拿已知答案的仓测假阳性率；报告加"为什么判它死"解释链
 4  TS 产品级    在 soulbridge 上达到 koi 同档（验收线③的载体）
+               [已落地 2026-12-06: 语言探测器可插拔（Dart + TS/JS）；TS 的死活/克隆/环/规则/反查/
+                健康摘要全部可用，判据一个字节没改；soulbridge 实测 37 源文件 / 5 板块 /
+                1 仅测试引用 / 3 克隆簇 / 2 板块环 + 1 枢纽；包外文件报数未分析；自检 115→130 项（含多语言仓一条）]
 5  健康摘要     打开 3 秒有入口：三个数字 + 最该看的三个点
                [已落地 2026-12-05: findings.health + 沙盘顶部「体检摘要」带——三个数字各带分量
                 （总数=分量和）、三个点按"红线 > 空转 > 死码 > 重复 > 环 > 枢纽"排且能点中图、
@@ -272,11 +286,13 @@ python src/vibe_lens.py --repo <路径> --history-window 200
 
 | 健康摘要 v0.1 | **打开 3 秒就知道先看哪**：`findings.health` = 三个数字（死码 / 重复 / 结构，各自带 `parts` 分量——总数必须等于各分量之和，聚合对账）+ 最该看的三个点（按「自己立下的红线被踩 > 以为有保护其实没有（空转的规则/认领）> 死码 > 重复 > 环 > 枢纽」排序，每个点带 `title`/`detail`/`focus`，点了能把对应的文件或板块拖到图上）+ `notes`（判不了的事：没立红线、analyzer 没跑、共变率算不了、板块没标注）。三条不许糊：**判不了 ≠ 没问题**（一条红线都没立时结构数字记 `unmeasured: ["redline"]`、level=unknown，0 违规不是通过）、**取舍要可见**（只列 3 个点，但报 `candidates`/`shown`/`dropped`）、**它只是排序不加事实**（不给你"健康分"——统一分数只会诱导刷分，规则 49）。产品侧：顶部「体检摘要」带（三个数字 + 三个可点的点 + 一行判不了），顶栏原来四个裸计数退场；新增 `#selftest-health` 交互钩子。koi 实测（2026-12-05 23:15，HEAD `e4433ac`）：死码 1 / 重复 5 簇（一起改 2、各走各的 3）/ 结构 3 处（红线 0、环 2、枢纽 1）；三个点 = 空转的认领 A4 → 死码 `engine_command.dart` → 9 行重复 `local_stack.dart`。自检 99 → 115 项；判据核心一个字节没改（变异 7/7 不变） | ✅ 2026-12-05 |
 
+| TS 产品级 v0.1 | **换一门语言不是加判据，是加一个探测器**：`DETECTORS` 一处声明「包标记 / 源码根 / 测试与脚本目录 / 入口 / import 语法 / 解析 / 符号名」，死活、克隆、环、规则、反查、健康摘要全部只吃「文件 + 边」，一个字节没动——Dart 仓的数字与上一版逐项相同（koi 复验 122 文件 / 0 孤儿 / 1 仅测试引用 / 5 人工克隆簇 / 待处理 4 / 生成物枢纽 44，旧版同数）。TS 侧覆盖：五种 import 写法（含 `import type`、动态 `import()`、`require()`）、`./x.js → x.ts`（NodeNext 真实写法）、`./dir → dir/index.ts`、裸包名跨 workspace 包（`@scope/name`）；入口三条路（package.json 的 main/module/exports/bin、`src/index.*` 约定、**根 scripts 按路径点名**——不认它 cli.ts 会被报成假死码）。诚实项：包外源文件**报数**未分析（`outside_packages`）、analyzer 没跑要写清原因（`analyzer_note`）。形状 `SCHEMA_VERSION` 2→3（`totals.dart_files` → `source_files`，旧产物直接拒比）。soulbridge 狗粮（2026-12-06 13:48）：37 源文件 / 5 板块 / 1 仅测试引用（`affect/rules.ts`）/ 3 克隆簇（一起改 0）/ 2 板块环 + 1 枢纽（`types.ts` 扇入 16）/ 117 个包外文件未分析。自检 115 → 129 项（新增 TS 夹具 15 条），变异 7/7 | ✅ 2026-12-06 |
+
 ## 自检
 
 ```powershell
-python src/vibe_lens.py --version   # vibe-lens 0.2.0（唯一权威在 src/vibe_lens.py 的 VERSION）
-python test/self_check.py    # 115 项断言 / 11.7–12.0 秒（2026-12-05 实测；含两个真建 git 仓的夹具）
+python src/vibe_lens.py --version   # vibe-lens 0.3.0（唯一权威在 src/vibe_lens.py 的 VERSION）
+python test/self_check.py    # 130 项断言 / 12.7–14.4 秒（2026-12-06 实测；含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具）
 python test/mutate_check.py  # 测试的牙齿：七处变异必须全红 / 约 30–110 秒（随负载波动）
 ```
 
