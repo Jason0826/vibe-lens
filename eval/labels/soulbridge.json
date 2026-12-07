@@ -1,0 +1,63 @@
+{
+  "repo": "soulbridge",
+  "schema_version": 1,
+  "labeled_at": "2026-12-07T23:10+08:00",
+  "labeled_by": "lead",
+  "note": "标注的是工具的**建议动作**对不对：dead=该删/该接，clone=该抽，cycle=该拆，hub=该认领。标那时 soulbridge HEAD cec8fd0、37 源文件、9 条开放发现。",
+  "findings": {
+    "dead|packages/core/src/affect/rules.ts": {
+      "verdict": "false",
+      "why": "只有 packages/core/test/affect.test.ts 用它（RULES.length <= RULE_BUDGET、id 唯一）——这张规则表是「8 条预算」这条规格的机器可读副本（ADR 0016），该留，不该删也不该接。另：dead_references 里那 16 条点名是 src/rules.ts（同名、不同目录）的误配——工具按文件名找引用，不分目录，这一点也在同一条发现里误导人。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "clone|clone-35ee03fb3d50": {
+      "verdict": "true",
+      "why": "MEMORY_TYPE_TO_FACT 这张 8 行映射表在 index.ts:133 与 reflect.ts:12 逐字相同（含中文值），注释都写着「one vocabulary at rest」。一张词汇表只能有一份，抽到一个文件导出即可；两边都本地定义 = 以后加类型会漏一边。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "clone|clone-61d683762d3c": {
+      "verdict": "false",
+      "why": "sqlite.ts 里 corrections 表的 DDL 在 123-131（当前 schema 的建表语句）与 329-336（upgradeToV3 迁移）重复。迁移里的 DDL 是「v2→v3 当时执行的那条语句」的历史快照，本来就不该随当前 schema 演进——抽成共享常量会把历史迁移改成活的。长得像，语义不同。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "clone|clone-bdbae9416751": {
+      "verdict": "false",
+      "why": "threads 表同上去重：262-272 是当前 schema，511-520 是 upgradeToV7 迁移的不可变快照。合并会让老库的迁移路径随新 schema 漂移，是数据风险，不是重复。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "cycle|module|packages/core/src↔packages/core/src/affect": {
+      "verdict": "false",
+      "why": "affect 的四个文件（analyze/directives/lexicon/port）都只引 ../types.ts（纯类型域模型，文件头写着 pure types, no dependencies），src/index.ts 这个门面再 export affect。types.ts 被并进 packages/core/src 这个板块，父子于是成环；这是板块粒度，不是缠绕。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "cycle|module|packages/core/src↔packages/core/src/storage": {
+      "verdict": "false",
+      "why": "storage/steering.ts 与 storage/transcript.ts 只引 ../types.ts（同一个纯类型内核），index.ts 门面 export storage 的实现。与 affect 那条同因：内核类型的家被收拢进父板块。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "hub|packages/core/src/types.ts": {
+      "verdict": "true",
+      "why": "纯类型域模型，16 处依赖；文件头写着「pure types + constants, no logic, no dependencies」。改一个字段全仓跟着动，扇入大是设计，但确实值得认领、改之前先看波及面。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "hub|packages/core/src/index.ts": {
+      "verdict": "true",
+      "why": "包的门面（文件头：Public surface is deliberately tiny，走的四个动词）；内部 11 处从它取东西、外部宿主也走它。扇入大是门面的本性，值得认领。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "hub|packages/core/src/sqlite.ts": {
+      "verdict": "true",
+      "why": "存储实现被 10 个模块直接依赖（不是走接口）；改表结构/迁移要连带这些模块，扇入大是真实耦合，值得先看影响面。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    }
+  }
+}

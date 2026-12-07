@@ -1,0 +1,117 @@
+{
+  "repo": "koi",
+  "schema_version": 1,
+  "labeled_at": "2026-12-07T23:10+08:00",
+  "labeled_by": "lead",
+  "note": "标注的是工具的**建议动作**对不对（不是数字算得对不对）：dead=该删/该接，clone=该抽，cycle=该拆，hub=该认领。标那时 koi HEAD e76b0ec、137 源文件、18 条开放发现。",
+  "findings": {
+    "dead|ui/lib/src/engine/engine_command.dart": {
+      "verdict": "false",
+      "why": "ui/tool/supervisor_smoke.dart（@tool koi-supervisor-smoke，S3 自动拉起烟测的驱动）import 它并零参调用 resolveEngineCommand；工具只把 test/ 当引用者、side 脚本（tool/、scripts/）不算，于是它被报成「仅测试引用」。删了 S3 烟测就编不过。建议的动作（删/接）在这里是错的——要修的是引用者口径。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "clone|clone-27a902401e62": {
+      "verdict": "true",
+      "why": "host_launch.dart 里 _resolvePackaged（173-181）与 _resolveDev（229-237）两次 _assemble 调用传同一批 9 个参数（agentJar/bootJar/appDataDir/port/warmSeconds/group/spiderClass/spiderJar/sourceJar）。抽成两个局部变量即可去重，两处布局的差异（java/classes/workingDirectory/d2jDir/prebuiltDir）保持不动。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "clone|clone-104e71e04a4f": {
+      "verdict": "true",
+      "why": "app_shell.dart 手机侧 _bootstrapLocalEngine（211-218）与桌面侧（365-372）都有同一段 8 行：挂 localStack → 挂 controller → 装 uiSnapshot → start(port) → mounted 检查 → switchEngine。抽一个 _startLocalStack(stack) 就够，两处的差别只在事后钩子。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "clone|clone-3ed8fba193d1": {
+      "verdict": "true",
+      "why": "四处都是「Navigator.push(MaterialPageRoute(builder: MediaPage(controller/siteId/mediaId/title/poster…)))」的同一段外壳：favorites_page:51、history_page:54、home_page:788、home_page:840。抽一个 openMedia(context, record, {resume}) 能去掉四份；续播两处多传 episodeUrl/positionMs，正好用可选参数。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "clone|clone-ab1bdc84534f": {
+      "verdict": "false",
+      "why": "local_engine.publishStreamUrl（394-401）与 play_gateway.publish（230-237）参数表一模一样，但这是**门面**的形状：ADR-0007 §二规定 playGateway 是唯一出口，调用方只交三样东西，其余反压回发布方。抽掉门面等于把 StreamRebind/chunkBytes 这些实现细节暴露给调用方——不是该抽的重复。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "clone|clone-08c067709070": {
+      "verdict": "true",
+      "why": "local_stack 里三处 _engine?.reload(...) 的 7 个具名参数完全相同（live 506-514、rule 592-600、emby 666-674）。抽一个 _reloadEngine() 即可；共变率 0.0 说明三份各自改过，正是漏改的风险点。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "cycle|module|ui/lib/src↔ui/lib/src/playback/backend": {
+      "verdict": "false",
+      "why": "父板块是杂项桶：指向父板块的那条边是 backend/play_url_resolver.dart 用 client/koi_client（文件头写明这是 P4 的一道缝：后端只拿代理地址），反向边是 app_controller 知道「有哪些后端」（后端菜单）。client/ 被并进了父板块，父子才成环；两条边都是设计，拆哪条都要把职责塞错层。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "cycle|module|ui/lib/src↔ui/lib/src/ui": {
+      "verdict": "false",
+      "why": "壳引用 ui/ 的两个视图（app_shell 当然知道自己的页面），ui/host_ui_dialog 用 client/koi_client 跟引擎说话；client/ 与 ui/ 都被收拢进父板块，父子于是成环。不是该拆的缠绕。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "cycle|module|ui/lib/src↔ui/lib/src/widgets": {
+      "verdict": "false",
+      "why": "widgets/koi_top_bar 引 theme/koi_spacing（主题常量），壳引顶栏；theme/ 被收拢进父板块，圈就闭合了。环来自板块粒度，不是两个设计模块互相依赖。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "cycle|module|ui/lib/src/capabilities/drive-quark↔ui/lib/src/core": {
+      "verdict": "false",
+      "why": "quark_drive 用 core/range_bounding（内核工具），core/local_stack 装配 drive-quark 的 client（组装根接线）。两条边的方向都对；要改的是把「组装根」从 core 里分出来（板块归属），不是拆依赖。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "cycle|module|ui/lib/src/core↔ui/lib/src/core/drive": {
+      "verdict": "false",
+      "why": "core 侧 6 条全是 local_engine/local_stack（组装根）引 drive 的实现；drive/link_probe 只引 core/stream/play_gateway（内核出口）。内核与组装根同住 core/，环是板块粒度造成的。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "cycle|module|ui/lib/src/core↔ui/lib/src/core/ports": {
+      "verdict": "false",
+      "why": "ports/source_runtime 引的是 core 的通用件（failure、pipeline_trace）——failure.dart 头注释写明它单列就是为了「任何想抛死因的模块只依赖这一个通用件」；core 侧引 ports 的是组装根。依赖方向本来是对的。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "cycle|module|ui/lib/src/core↔ui/lib/src/runtimes/csp": {
+      "verdict": "false",
+      "why": "csp 适配器引 core/failure、core/pipeline_trace、core/template（三件都是通用件），local_stack 引 csp_runtime（组装）。同「内核 + 组装根」一类，不该按拆依赖处理。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "cycle|module|ui/lib/src/core↔ui/lib/src/runtimes/emby": {
+      "verdict": "false",
+      "why": "emby 适配器引 core/failure、core/media_kind、core/pipeline_trace（通用件），local_stack 引 emby_runtime/source（组装）。同上一类。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "cycle|module|ui/lib/src/core↔ui/lib/src/runtimes/maccms": {
+      "verdict": "false",
+      "why": "maccms 适配器引 core/template/catvod_template、pipeline_trace、failure（通用件），local_stack 引 maccms_adapter（组装）。同上一类。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "cycle|file|ui/lib/src/pages/media_card_route.dart|ui/lib/src/pages/media_page.dart|ui/lib/src/pages/search_page.dart|ui/lib/src/pages/search_route.dart": {
+      "verdict": "false",
+      "why": "四条边都是页面间的 push 路由（媒体页开搜索页、搜索页开卡片页、搜索路由开搜索页、卡片路由开媒体页）。Flutter 页面互相跳转是导航行为，不是模块缠绕；这条环是「把页面当模块算」的必然产物。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "hub|ui/lib/src/core/failure.dart": {
+      "verdict": "true",
+      "why": "13 个文件依赖它。它是有意做成内核通用件的失败类型（文件头：以前住在模板层，害得想抛死因的模块要么依赖无关模板、要么自己编 Exception）。扇入大是设计，改它确实全仓跟着动——值得认领。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    },
+    "hub|ui/lib/src/core/plugins/plugin_loader.dart": {
+      "verdict": "true",
+      "why": "插件加载器被 10 处依赖，是插件的公共入口；改它会波及插件注册、页面入口与协议解码。扇入 10 是真实耦合，值得先看影响面。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00"
+    }
+  }
+}

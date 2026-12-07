@@ -1,17 +1,17 @@
 # state.md — vibe-lens 接手须知
 
-> 最后核对：2026-12-07 09:00 · **v0.6.2**（能力清单：第三方工具不进包，装了我才用；没装就报缺哪块）
+> 最后核对：2026-12-07 23:10 · **v0.6.3**（评测第二半：精确率——27 条发现全标完，koi 6/18、soulbridge 4/9；数字不好看但每条带依据）
 
 ## 新会话怎么开工（先读这三段，其余按需）
 
 1. **先读 `AGENTS.md`**（steering file：Dev profile / 红先于绿 / 高风险文件 / 定义单点清单）
-2. 再读本文件 §现在到哪了 + §下一件；细节不够再翻 `README.md`（产品方向，**§产品定义「这个项目到底要回答什么」是方向层的新定案**）与 `CHANGELOG.md`（版本账）
-3. 手上这条建议先做：**P0 评测的第二半——人工标注量精确率**（见 §下一件 ①）
+2. 再读本文件 §现在到哪了 + §下一件；细节不够再翻 `README.md`（产品方向，**§产品定义「这个项目到底要回答什么」是方向层的新定案**，§评测 是"准不准"的口径）与 `CHANGELOG.md`（版本账）
+3. 手上这条建议先做：**P1 多眼聚合的"装了就跑"**（见 §下一件 ②；①是标注逼出来的三处口径修正，也可以先做）
 
 第一句可以直接粘：
 
 ```
-读 vibe-lens 的 AGENTS.md 和 docs/state.md，从「P0 评测第二半：人工标注精确率」开始做。
+读 vibe-lens 的 AGENTS.md 和 docs/state.md，从「P1 多眼聚合：装了就跑」开始做。
 先写会红的断言再做实现；改完跑 merge-gate（compileall + self_check + mutate_check + koi 回归）。
 ```
 
@@ -22,6 +22,16 @@
 - **一个表示**：同一件事只留一处表示，引入新表示时旧表示同一次退场
 
 ## 现在到哪了
+
+**v0.6.3（2026-12-07）**：**评测第二半——精确率**（P0 收口）。注入实验量召回，这一半量"报出来的
+有几条真该动手"。`eval/precision.py` + `eval/labels/<仓>.json`：每条**开放**发现一个 verdict
+（`true`/`false`/`unclear`）+ `why` + `by` + `at`；按 kind 分开算，**不报总分**（四种主张不同，规则 51）；
+没标注的不算通过，发现没了的标注点名陈旧。KOI 18 条全标完：死码 0/1、克隆 4/5（0.800）、环 0/10、
+枢纽 2/2 → **真 6/18**；soulbridge 9 条：0/1、1/3（0.333）、0/2、3/3 → **真 4/9**（2026-12-07 23:10，
+koi `e76b0ec` / soulbridge `cec8fd0`）。**读数比数字重要**：枢纽是事实（两仓全中）、克隆要看语义
+（门面参数表、迁移里的历史 DDL 都不算重复）、**环在 koi 上 10 条全是噪声**（父板块当杂项桶 /
+内核与组装根同目录 / 页面互跳）——所以下一件先修环的口径。标注逼出三处口径缺口，都进 §下一件 ①。
+产品侧一个字节没改（`SCHEMA_VERSION` 仍 5）；自检 157 → **170 项**，变异两次证有牙。
 
 **v0.6.2（2026-12-07）**：**能力清单——第三方工具不进包，装了我才用**（用户拍板）。`findings.capabilities`
 每项一个 status：`ran`（这一轮跑过）/ `installed`（装了但执行没接）/ `missing`（没装，带装法）。
@@ -102,32 +112,41 @@ tag `v0.1.1`。
 生成物不是人工枢纽（A1 认领仍生效）· koi 6 个克隆簇里 4 个是"长得像"不是重复 · 那个黄色候选
 `category_browse_page.dart` 有 6 处点名、是活代码。
 
-## 下一件（池 4 与池 6 已收口；现在按 2026-12-07 的池序重排走）
+## 下一件（P0 已收口；标注把三处口径缺口顶到了眼前）
 
-1. **P0 评测第二半：人工标注量精确率**（README §候选池「池序重排」）。把 koi/soulbridge 现有
-   每条发现（死码 1、克隆 5+3、环 5+2、枢纽 1+3）标「真 / 假 / 判不了」并写依据，
-   存成标注集（`eval/labels/<仓>.json`），再给一条命令按标注集算 precision。
-   注意：判断要读实现（规则 53），只看文件名不算；判不了的照实标。
-2. **P1 多眼聚合**（逻辑/安全）：**第一刀已完成（v0.6.2：能力清单——探测 + 报缺 + 装法，工具不进包）**。
+0. **P0 的收尾：三处口径修正**（都是 v0.6.3 标注时逼出来的，有标注当证据）：
+   a. **side 脚本要算引用者**：`tool/`、`scripts/` 的 import 现在只进 search 边，不进 `test_reach`/
+      `imported_by` → koi `engine_command.dart` 被报「仅测试引用」，而 `ui/tool/supervisor_smoke.dart`
+      （@tool koi-supervisor-smoke）真在用。修法：与测试同一条路（"只有测试/脚本引用"），或单列 `script_only`。
+   b. **`dead_references` 按文件名找引用、不分目录**：soulbridge `affect/rules.ts` 被 16 条
+      `src/index.ts:62 './rules.ts'`（另一个文件）误配。修法：能解析 import 的就按解析结果判，只对
+      字符串/动态引用退化成名字匹配。
+   c. **板块环的粒度**：koi 10 条开放环全是"父板块当杂项桶 / 内核与组装根同住一个目录 / 页面互跳"。
+      修法：`relation` 已有"父子/不同分支"，据此把环分成"结构性（父子/收拢）"与"真缠绕"两档，
+      默认只把后者算进待处理；真缠绕的判定不能被降噪掉（要有一条断言钉住）。
+   三件都要**红先于绿**；改判据要跑变异。
+1. **P1 多眼聚合**（逻辑/安全）：**第一刀已完成（v0.6.2：能力清单——探测 + 报缺 + 装法，工具不进包）**。
    剩下的是"装了就跑"：把 `eye_result` 从 Dart/TS 扩成注册表（eslint / semgrep / gitleaks / npm audit），
    同口径"找不到就说没装、不联网"；先过 P0 的注入样本（密钥/吞异常/空 catch 三类）。
-3. **P2 自审**：给产品自己补 Python 探测器（现在扫自己是 0 个产品文件，看到的全是夹具）。
-4. **P3 改动体检**：算 diff 的宏观形状（碰了哪些枢纽 / 新死码 / 越红线 / 碰生成物 / 测试动没动）。
-5. 挂账：`dead_references` 只扫本包；**CI 没接**（要先在 docker/act 干跑一次）。
+2. **P2 自审**：给产品自己补 Python 探测器（现在扫自己是 0 个产品文件，看到的全是夹具）。
+3. **P3 改动体检**：算 diff 的宏观形状（碰了哪些枢纽 / 新死码 / 越红线 / 碰生成物 / 测试动没动）。
+4. 挂账：`dead_references` 只扫本包；**CI 没接**（要先在 docker/act 干跑一次）。
 
 ## 判据与命令
 
 ```powershell
-python src/vibe_lens.py --version      # vibe-lens 0.6.0（版本号只在代码里声明一次）
+python src/vibe_lens.py --version      # vibe-lens 0.6.3（版本号只在代码里声明一次）
 python -m compileall -q src test       # 语法
-python test/self_check.py              # 153 项 / 13–15 秒（含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 假 tsc 夹具）
+python test/self_check.py              # 170 项 / 13–15 秒（含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 假 tsc 夹具）
 python test/mutate_check.py            # 7 变异必须全红（活的判据看守，约 30–115 秒随负载）
-python src/vibe_lens.py --repo ..\koi --no-analyze          # Dart：124 文件（2026-12-06 23:46）
-python src/vibe_lens.py --repo ..\soulbridge --no-analyze   # TS：37 源文件 / 7 板块 / 包外 12 接进图
+python src/vibe_lens.py --repo ..\koi --no-analyze          # Dart：137 文件（2026-12-07 23:09）
+python src/vibe_lens.py --repo ..\soulbridge --no-analyze   # TS：37 源文件 / 包外 166（12 接进图）
 python src/vibe_lens.py --repo ..\soulbridge --trace sqlite # 反查：波及面里带包外脚本
 python src/vibe_lens.py --repo ..\koi --no-analyze --diff out\koi\findings.json   # 和上一次比
 python src/vibe_lens.py --repo ..\koi --no-analyze --history-window 50            # 共变率看多长历史
-python eval/inject_recall.py                                                       # 评测：在 koi 副本里埋已知问题量召回（慢检查，不进 quick-test）
+python eval/inject_recall.py                                                       # 评测①：koi 副本埋已知问题量召回（慢检查，不进 quick-test）
+python eval/precision.py --repo koi                                                # 评测②：按标注集算每个 kind 的精确率；标注没跟上就退出码 1
+python eval/precision.py --repo soulbridge --json                                  # 同一件事，给机器看
 ```
 
 红线：任何新能力**先写断言看见红**再实现；改判据核心要跑变异；改 `src/template.html` 要无头截图双验
@@ -135,34 +154,35 @@ python eval/inject_recall.py                                                    
 
 ## 基线（带取数时刻，会漂——**引用前先重扫**）
 
-2026-12-06 23:46 扫 koi（HEAD `3cfaa74`）：**124 源文件 / 0 孤儿 / 0 传递死码 / 1 仅测试引用
-（`engine_command.dart`，名字还出现在 `test/engine_command_check.dart:12`）/
-5 人工克隆簇（一起改 2 + 各自演进 3）+ 1 生成物簇 / 生成物文件 2 个 / 17 板块（职责标注 16/17，
-未标注 `ui/lib/src/core/runtimes`）/ 结构标识 待处理 6（4 板块环 + 1 文件环 + 1 枢纽
-`plugin_loader` 扇入 10）+ 已认领 4 + **空洞认领 1（A4：`koi_client.dart` 扇入已掉到 10 以下）**
-/ verdict **stale** / 2 条红线 0 违规 / 只读审计 **359 文件指纹** /
-包外源文件 **89**：**0 个接进图**（这些 `.mjs` 不 import Dart，接线口径是"依赖产品代码"）、
-89 个自成一体 / 沙盘内嵌 1.1 MB**。扫描耗时约 **19 秒**（12-03 是 3.0 秒、12-05 是 4.1 秒：
-随负载与 `git log -L` 缓存浮动）。**独立眼线**：`dart analyze` **0 条**（2026-12-07 00:2x 实测，status ok，
-与上一版"unused 警告 0"是同一件事，换了更清楚的说法）。**健康摘要**：死码 1 · 重复 5 簇（一起改 2 / 各走各的 3）·
-结构 6 处（红线 0 / 环 5 / 枢纽 1）；三个点 = 空转的认领 A4 → `engine_command.dart` 死码 →
-`local_stack.dart` 9 行重复（共变 50%）。
-**12-06 13:51 → 23:46 的差（122→124 文件、待处理 4→6、生成物枢纽扇入 44→46）来自 koi 自己的提交**
-（另一个会话在改），不是这次改的——同一棵树上用上一版脚本并跑，数字逐项相同。
+2026-12-07 23:09 扫 koi（HEAD `e76b0ec`）：**137 源文件 / 0 孤儿 / 0 传递死码 / 1 仅测试引用
+（`engine_command.dart`——但见 §下一件 0a：它其实被 `ui/tool/supervisor_smoke.dart` 用着）/
+5 人工克隆簇（一起改 1 + 各自演进 4）+ 1 生成物簇 / 生成物文件 2 个 / 22 板块（职责标注 16/22）/
+结构标识 待处理 **12**（9 板块环 + 1 文件环 + 2 枢纽 `core/failure.dart` 13、`plugin_loader` 10）
++ 已认领 4 + **空洞认领 1（A4：`koi_client.dart` 扇入已掉到 10 以下）** / verdict **stale** /
+2 条红线 0 违规 / 只读审计 **375 文件指纹** / 包外源文件 **90**：0 个接进图、90 个自成一体 /
+沙盘内嵌 1.5 MB**。**独立眼线**：`dart analyze` 0 条。**健康摘要**：死码 1 · 重复 5 簇（一起改 1 / 各走各的 4）·
+结构 12 处（红线 0 / 环 10 / 枢纽 2）；三个点 = 空转的认领 A4 → `engine_command.dart` 死码 →
+`host_launch.dart` 9 行重复。**能力清单**：4 项（跑过 0 / 装了待接 1 / 没装 3）。
+**12-06 23:46 → 12-07 23:09 的差（124→137 文件、17→22 板块、待处理 6→12、生成物枢纽 46→55）来自
+koi 自己的提交**（另一个会话在改），不是 vibe-lens 改的——本轮没碰判据。
 
-**TS 狗粮（2026-12-06 23:43，soulbridge，head `8a8b00c`）**：37 源文件（`packages/{core,cli}/src`）/
+**精确率基线（2026-12-07 23:10，`python eval/precision.py --repo <仓>`）**：koi 18 条开放发现全标完
+→ 死码 0/1、克隆 4/5、环 0/10、枢纽 2/2（**真 6/18**）；soulbridge 9 条 → 0/1、1/3、0/2、3/3
+（**真 4/9**）。标注集在 `eval/labels/koi.json`、`eval/labels/soulbridge.json`（键是发现的稳定身份；
+每条带 why/by/at）。这两个数会随仓变而变，**引用前重跑**；`precision.py` 在标注没跟上时退出码 1。
+
+**TS 狗粮（2026-12-07 23:10，soulbridge，head `cec8fd0`）**：37 源文件（`packages/{core,cli}/src`）/
 **7 板块**（多出 `scripts` 与 `_scratch`：包外依赖者）/ 1 仅测试引用（`packages/core/src/affect/rules.ts`
-——确实只有测试在用）/ 3 克隆簇（一起改 0）/ 2 个板块环（core/src ↔ affect、core/src ↔ storage）+
-**3 个枢纽**（`types.ts` 16、`index.ts` 11、`sqlite.ts` 10——后两个是根脚本把它们顶过 10 的阈值）/
-包外 **117**：**12 个接进图**（9 根 `scripts/*.mjs` + 3 `_scratch` 实验）、105 个自成一体 /
-`--trace sqlite` 的波及面 23 → **33** 个文件（多出的 10 个是包外脚本，报里单列一行）/
-**独立眼线 `tsc --noEmit` 0 条**（仓级一次，0.3 秒，根 tsconfig include 覆盖两个包的 src 与 test）/
-`verdict` 未声明（还没立红线）。
+——只有测试在用，但它是规格的机器可读副本，见标注）/ 3 克隆簇（一起改 0 / 各走各的 1 / 判不了 2）/
+2 个板块环（core/src ↔ affect、core/src ↔ storage）+ **3 个枢纽**（`types.ts` 16、`index.ts` 11、
+`sqlite.ts` 10——后两个是根脚本把它们顶过 10 的阈值）/ 包外 **166**：**12 个接进图**、154 个自成一体 /
+只读审计 **263 文件指纹** / `verdict` 未声明（还没立红线）/ 能力清单 5 项（装了待接 2 / 没装 3）。
 
 两个"该谁处理"的活口，新会话可直接接着做（都属于 koi 侧，不是 vibe-lens 的 bug）：
 
 - **空洞认领 A4**：`ui/lib/src/client/koi_client.dart` 已经不是枢纽 → `rules/koi.json` 里那条该回收（或改成别的信号）
-- **1 个板块未标注**：`ui/lib/src/core/runtimes` —— 按 AGENTS.md 规矩，写之前先读实现（读到公开契约/类名），带 `--label-by`
+- **6 个板块未标注**：`ui/lib/src/runtimes/{csp,emby,maccms}`、`ui/lib/src/core/{ports,runtimes}`、
+  `ui/lib/src/capabilities/drive-quark` —— 按 AGENTS.md 规矩，写之前先读实现（读到公开契约/类名），带 `--label-by`
 
 12-03 那次是 105 文件 / 待处理 0 / pass，三天变成 118 文件 / 待处理 3 / stale——**koi 另一个会话一直在改**，
 别把任何一天的数字当承诺（规则 44 带取数时刻，规则 49 只防退化）。
@@ -181,7 +201,7 @@ python eval/inject_recall.py                                                    
 - 认领/红线的理由写在 `rules/koi.json`，署名用 `koi-lead（经 koi 开发 agent 判定，小灵代写）`
 - **改 koi 代码前先看它能不能编译**（另一边会话常在改，`gates` pre-commit 会拦住）
 
-<!-- BEGIN: tools (generated) sha256=3c7b37ac6c51986c4e1030e288dc3216080463743e8f9116b80b30dfa811b1c8 -->
+<!-- BEGIN: tools (generated) sha256=332b2917fc4bee3b4be082b43fc0c5be34cfa5df480bd9fd6e4c8ce73214ec33 -->
 ## 工具清单（自动生成）
 
 > 由 `tool/generate-tool-index.mjs` 生成，**别手改**。新增 / 修改 / 移动工具后，在工作区根 `E:\git-workspace\repos` 跑：
@@ -189,10 +209,11 @@ python eval/inject_recall.py                                                    
 > 契约：工具脚本头部必须有 `@tool name` / `@tool desc` / `@tool when`（可选 `@tool cmd` / `@tool kind`），见 `tool/CONTRACT.md`。
 > 临时脚本放工作区根 `_tmp_tool/`（以 `_` 开头的目录不进清单），用完即删。
 
-### 本项目工具（1）
+### 本项目工具（2）
 
 | 类别 | 工具 | 描述 | 何时用 | 命令 |
 |---|---|---|---|---|
+| 验收 | `eval/precision.py` | 按人工标注算每条发现的精确率（真 / 假 / 判不了） | 想知道"报出来的有几条是真的"，或复核标注集是否还跟得上扫描结果 | `python eval/precision.py --repo koi` |
 | 构建 | `src/faces/build_faces.py` | 用同一份体检数据渲染三张候选脸，产物过语法门后落到 out/ | 想对比三种版式，或候选脸要出厂换防时 | `python src/faces/build_faces.py [--data ...] [--out ...]` |
 
 ### 共享工具（工作区根 `tool/`，19）

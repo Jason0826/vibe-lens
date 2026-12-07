@@ -200,6 +200,32 @@ python src/vibe_lens.py --repo <路径> --history-window 200
 3. **建议永不进判定**：LLM/agent 给的"这里可能有逻辑问题"只能是建议层，成果（findings）里只有可复算的事实。
 
 
+### 评测：召回与精确率各量一半（2026-12-07 起）
+
+一句话：**召回**回答"埋进去的问题抓到没"，**精确率**回答"报出来的有几条真该动手"。两份数**不合成一个分**。
+
+- 召回：`python eval/inject_recall.py`——在**真仓副本**里埋 12 个已知问题（孤儿 / 传递死码 / 环 /
+  克隆 / 生成物诱饵…），逐条断言该出现在哪个字段；koi 副本 8/8 项、9 个注入物全中。
+- 精确率：`python eval/precision.py --repo koi`。标注集在 `eval/labels/<仓>.json`，每条**开放**发现一个
+  `verdict`（`true` / `false` / `unclear`）+ `why` + `by` + `at`。判的是**建议动作对不对**：说"该删"的
+  地方删了会不会坏、说"该抽"的地方抽出来是不是更清楚、说"该拆"的环拆了有没有收益；
+  `unclear` = 要仓主定方向，单列，**不进分母**。
+- 口径：四种发现主张不同，**只报每个 kind 的精确率 + 一个共同的标注覆盖率，不报总分**（规则 51）；
+  已认领（acked）的信号不进清单——认领过的事不再要人判；发现没了而标注还在 = **陈旧标注**，点名。
+
+2026-12-07 23:10 实测（koi `e76b0ec` / soulbridge `cec8fd0`，两个仓的开放发现全部标完、覆盖 100%）：
+
+| 仓 | 死码 | 克隆 | 环 | 枢纽 | 真 / 总（参考，不是分数） |
+|---|---|---|---|---|---|
+| koi（18 条） | 0/1 | 4/5 | 0/10 | 2/2 | 6/18 |
+| soulbridge（9 条） | 0/1 | 1/3 | 0/2 | 3/3 | 4/9 |
+
+读数（它决定下一件做什么，不是拿来宣传的）：**枢纽是事实**（扇入算出来的，两个仓全中）；
+**克隆要看语义**（koi 0.8——门面式参数表不算重复；soulbridge 0.33——迁移里的历史 DDL 不是该合并的重复）；
+**环在 koi 上还是噪声**（10 条全是"父板块当杂项桶 / 内核与组装根同住一个目录 / 页面互跳"）。
+
+
+
 ### 用户画像（画像即尺子：每个产品决定都拿它量）
 
 ```
@@ -267,6 +293,8 @@ python src/vibe_lens.py --repo <路径> --history-window 200
                 剩: 功能反查的沙盘入口 · 方法级调用链(暂缓：每语言一套分析器 + 解析率门槛)]
 2  token 级克隆 抓"改了名字的复制粘贴"，配白名单防噪音
 3  精确率验证   拿已知答案的仓测假阳性率；报告加"为什么判它死"解释链
+               [已落地 2026-12-07: eval/precision.py + eval/labels/<仓>.json，27 条发现标完
+                （koi 18 / soulbridge 9），按 kind 报精确率不报总分；自检 157→170 项]
 4  TS 产品级    在 soulbridge 上达到 koi 同档（验收线③的载体）
                [已落地 2026-12-06: 语言探测器可插拔（Dart + TS/JS）；TS 的死活/克隆/环/规则/反查/
                 健康摘要全部可用，判据一个字节没改；soulbridge 实测 37 源文件 / 5 板块 /
@@ -300,7 +328,7 @@ python src/vibe_lens.py --repo <路径> --history-window 200
 
 | 序 | 这件 | 为什么现在 | 验收 |
 |---|---|---|---|
-| **P0** | **评测**（注入实验量召回 + 人工标注量精确率） | 用户第一句质疑就是"没有 evaluation 怎么让人信"。没有它，后面每一件都只是"我说它准" | koi 副本注入 12 个已知问题全部报出（recall 表）+ 现有 40 条发现标注完 → precision 可复算；写进 README 基线 |
+| **P0** | **评测**（注入实验量召回 + 人工标注量精确率）**✅ 两半都完成 2026-12-07** | 用户第一句质疑就是"没有 evaluation 怎么让人信"。没有它，后面每一件都只是"我说它准" | 召回：koi 副本注入 3 孤儿 + 1 传递死码链 + 1 文件环 + 1 克隆对 + 1 生成物诱饵，8 条断言全中；精确率：27 条发现标注完、按 kind 可复算（koi 6/18、soulbridge 4/9，见 §评测）——**数字不好看，但每条都带依据** |
 | **P1** | **多眼聚合**（逻辑 / 安全） | 逻辑与安全不靠自己造：接 eslint / semgrep / gitleaks / npm audit，用已经做好的"眼线"形状（三种状态 + file:line + 不冒充判定） | 先过 P0：注入"硬编码密钥 / 吞异常 / 空 catch"三类样本，没装工具时说 missing。**第一刀已完成（2026-12-07）：能力清单探测 + 报缺**（工具不进包，装了我才用）；剩下的是"装了就跑"的执行接入 |
 | **P2** | **自审**（Python 探测器） | 用户第三问"自己审自己呢"——现在扫自己是 0 个产品文件（只认 Dart/TS 标记）。补上后它才能把自己列进 findings | 自扫出产品代码的真实数字（不是夹具），并决定要不要进 merge-gate |
 | **P3** | **改动体检**（贴近 code review 的那一半） | 用户要"包括 codereview"。我们不做语义 review，但可以算 diff 的宏观形状：碰了哪些枢纽 / 新死码 / 越红线 / 碰生成物 / 测试动没动 | 一页"这次改动的影响面"，与 `--diff` 的结论对得上 |
@@ -339,12 +367,16 @@ python src/vibe_lens.py --repo <路径> --history-window 200
 | 独立眼线 v0.1 | **图算引用关系，算不出类型对不对**：Dart 有 `dart analyze`，TS 这一版补上 `tsc --noEmit`（仓级一次，按仓根 tsconfig；找 `node_modules` 里的 typescript，不 npx、不联网）。一只眼**三种状态分开说**：`ok`（跑完了，有或没有明细）/ `failed`（超时、退出码异常、node 不可用）/ `missing`（没装 typescript / 没有 tsconfig）——后两种写"没跑成"并给原因，绝不冒充"无警告"。明细带 `file/line/col/code/message`（点一下能在图上定位）。形状 `SCHEMA_VERSION` 4→5（`analyzer_unused`/`analyzer_error`/`analyzer_note` 三处表示退场，改成 `analyzer_off`/`analyzer_ran`/`analyzer_findings`/`analyzer_errors`）。自检 140 → 146 项（假 tsc 造四种状态：没装 / 干净 / 类型错误回源 / 跑崩 / 超时）。狗粮（2026-12-07）：soulbridge `tsc --noEmit` **0 条**（0.3s）、koi `dart analyze` **0 条**（11.9s） | ✅ 2026-12-07 |
 | 包外依赖者接线 v0.1 | **把"改共享模块会波及哪些根脚本"变成能答**：包外源文件里，沿 import 能走到产品代码的那些**进图**（`status="outside"`，紫色），只当依赖者——枢纽扇入、反查波及面、图上连线都跟着算。它们的死活**不判**（脚本由命令行点名，没有 import 它是正常的），也不进 `totals.source_files`；报告带 `outside.dead_judged: false` 与原因，并报清「包外共几个 / 接进图几个 / 自成一体几个」。soulbridge 实测（2026-12-06 23:43）：包外 **117** 个 → **12 个接进图**（9 个根 `scripts/*.mjs` + 3 个 `_scratch`），9 个直接 import `packages/core/src/*`；`--trace sqlite` 的波及面从 23 个文件变成 **33** 个（多出的 10 个是包外脚本，单独报一行）。形状 `SCHEMA_VERSION` 3→4（`scan_stats.outside_packages` 退场，归 `findings.outside` 一处）。自检 130 → 140 项，变异 7/7；koi 同树对照数字逐项相同（2026-12-06 23:46） | ✅ 2026-12-06 |
 
+| 能力清单 v0.1 | **第三方工具不进包，装了我才用**（用户拍板）：`findings.capabilities` 每项一个 `status`——`ran`（这一轮真跑了）/ `installed`（装了但执行还没接上）/ `missing`（没装，带装法）。覆盖类型错误（dart analyze / tsc）、逻辑味道与危险 API（semgrep）、硬编码密钥（gitleaks）、依赖漏洞（npm audit）。探测只看本机 PATH 与仓内 `node_modules`，**不联网、不 npx、不自动装**；没装就报缺哪块，绝不给一个"0 条"让人猜成"查过没问题"。终端小表 + 沙盘右栏「能力清单」段 + 健康摘要备注点名缺的项数 + 开工单一行。狗粮（2026-12-07）：koi 4 项（跑过 1 / 缺 3）、soulbridge 5 项（已装待接 2 / 缺 3）。自检 153 → 157 项。**不做"装了就跑"**（执行接入归 P1） | ✅ 2026-12-07（`803d6ab`） |
+| 精确率评测 v0.1 | **"报得准"要有数**：`eval/precision.py` + `eval/labels/<仓>.json`——每条开放发现标「真 / 假 / 判不了」+ 依据 + 署名 + 时间，按 kind 分开算精确率（四种主张不同，**不合并总分**，规则 51）；没标注的不算通过；发现没了而标注还在 = 陈旧标注，点名。koi 18 条 / soulbridge 9 条全标完：koi 死码 0/1 · 克隆 4/5 · 环 0/10 · 枢纽 2/2（真 6/18），soulbridge 0/1 · 1/3 · 0/2 · 3/3（真 4/9）。读数是"下一件做什么"：环这一栏目前是噪声（父板块当杂项桶 / 内核与组装根同目录 / 页面互跳）、克隆要看语义（门面与迁移快照不算重复）。顺手标出三处口径缺口（side 脚本引用者、dead_references 同名误配、板块环粒度）。自检 157 → 170 项；变异两次证有牙 | ✅ 2026-12-07 |
+
 ## 自检
 
 ```powershell
-python src/vibe_lens.py --version   # vibe-lens 0.6.0（唯一权威在 src/vibe_lens.py 的 VERSION）
-python test/self_check.py    # 153 项断言 / 13–15 秒（2026-12-07 实测；含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 独立眼线假 tsc 夹具）
-python test/mutate_check.py  # 测试的牙齿：七处变异必须全红 / 约 30–110 秒（随负载波动）
+python src/vibe_lens.py --version   # vibe-lens 0.6.3（唯一权威在 src/vibe_lens.py 的 VERSION）
+python test/self_check.py    # 170 项断言 / 13–20 秒（2026-12-07 实测；含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 独立眼线假 tsc 夹具）
+python test/mutate_check.py  # 测试的牙齿：七处变异必须全红 / 约 105–215 秒（随负载波动）
+python eval/precision.py --repo koi   # 精确率：按标注集算每个 kind 的精确率（慢检查，不进 quick-test）
 ```
 
 版本账在 [CHANGELOG.md](CHANGELOG.md)；**版本号只在代码里声明一次**，CHANGELOG 顶部与它不一致会当场红。

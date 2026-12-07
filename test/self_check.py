@@ -1270,6 +1270,94 @@ if hasattr(vibe_lens, "build_search_index"):
           "<\\/script>" in esc_page and esc_page.count("</script>") == 2,
           f"raw={esc_page.count('</script>')}")
 
+# ---- 精确率标注（评测第二半：标注集 + 按标注算精确率）----
+# 注入实验量的是**召回**（埋进去的问题抓到没）；这里量另一半——**报出来的有多少是真问题**。
+# 没有它，"报了 12 条" 没法判断是 12 个坑、还是 12 声警报。
+PREC_PATH = ROOT / "eval" / "precision.py"
+check("精确率标注脚本存在（eval/precision.py）", PREC_PATH.is_file())
+if PREC_PATH.is_file():
+    _spec = importlib.util.spec_from_file_location("precision", PREC_PATH)
+    prec = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(prec)
+
+    fake = {
+        "repo": "fake",
+        "schema_version": 5,
+        "orphans": [],
+        "transitive_dead": [],
+        "test_only": ["lib/dead.dart"],
+        "clones_human": [{"id": "clone-aaa", "span": 8,
+                          "members": [{"file": "lib/a.dart", "start": 1}]}],
+        "structure": {"cycles_file": [["lib/p.dart", "lib/q.dart"]], "cycles_module": []},
+        "signals": [
+            {"kind": "cycle-module", "pair": ["lib/x", "lib/y"], "acked": False},
+            {"kind": "hub", "file": "lib/h.dart", "acked": False, "fan_in": 11},
+            {"kind": "hub", "file": "lib/h2.dart", "acked": False, "fan_in": 12},
+            {"kind": "hub", "file": "lib/acked.dart", "acked": True, "fan_in": 30},
+        ],
+    }
+    items = prec.collect(fake)
+    keys = [it["key"] for it in items]
+    check("开放发现都进标注清单，已经认领的不算（认领过的事不再要人判）",
+          len(items) == 6 and "hub|lib/acked.dart" not in keys, str(keys))
+
+    lab_tmp = Path(tempfile.mkdtemp())
+    lab_path = lab_tmp / "fake.json"
+    lab_doc = {
+        "repo": "fake",
+        "findings": {
+            "dead|lib/dead.dart": {"verdict": "true", "why": "产品里没人引用", "by": "t", "at": "2026-12-07"},
+            "clone|clone-aaa": {"verdict": "false", "why": "长得像但语义不同", "by": "t", "at": "2026-12-07"},
+            "cycle|file|lib/p.dart|lib/q.dart": {"verdict": "true", "why": "两条边都没收益", "by": "t", "at": "2026-12-07"},
+            "cycle|module|lib/x↔lib/y": {"verdict": "unclear", "why": "要看仓主方向", "by": "t", "at": "2026-12-07"},
+            "hub|lib/h.dart": {"verdict": "true", "why": "确实是公共入口", "by": "t", "at": "2026-12-07"},
+            "hub|gone.dart": {"verdict": "true", "why": "这条已经不在了", "by": "t", "at": "2026-12-07"},
+        },
+    }
+    lab_path.write_text(json.dumps(lab_doc, ensure_ascii=False), encoding="utf-8")
+    labels = prec.load_labels(lab_path, "fake")
+    sc = prec.score(items, labels)
+    check("没标注的发现被点名，不当成通过",
+          sc["unlabeled"] == ["hub|lib/h2.dart"] and sc["labeled"] == 5, str(sc["unlabeled"]))
+    check("标注覆盖率按「已标注 / 开放发现」算（6 条里标了 5 条）",
+          sc["coverage"] == round(5 / 6, 3), str(sc["coverage"]))
+    check("死码精确率 1/1（1 真 0 假）",
+          sc["by_kind"]["dead"]["precision"] == 1.0 and sc["by_kind"]["dead"]["true"] == 1,
+          str(sc["by_kind"].get("dead")))
+    check("克隆精确率 0/1（标成假的不许算进分子）",
+          sc["by_kind"]["clone"]["precision"] == 0.0 and sc["by_kind"]["clone"]["false"] == 1,
+          str(sc["by_kind"].get("clone")))
+    check("判不了的不进分母、单列报数（不拿它充真也不充假）",
+          sc["by_kind"]["cycle"]["precision"] == 1.0 and sc["by_kind"]["cycle"]["unclear"] == 1,
+          str(sc["by_kind"].get("cycle")))
+    check("陈旧标注被点名（发现没了，标注还留着）", sc["stale"] == ["hub|gone.dart"], str(sc["stale"]))
+    check("四种发现的主张不同，不合并成一个总分（规则 51）", "precision" not in sc, str(sorted(sc)))
+
+    for mutate, why in (
+        (lambda d: d["findings"]["hub|gone.dart"].pop("by"), "缺署名"),
+        (lambda d: d["findings"]["hub|gone.dart"].update(verdict="maybe"), "verdict 不认识"),
+        (lambda d: d.update(repo="别的仓"), "标注库属于别的仓"),
+    ):
+        bad = json.loads(json.dumps(lab_doc, ensure_ascii=False))
+        mutate(bad)
+        bp = lab_tmp / "bad.json"
+        bp.write_text(json.dumps(bad, ensure_ascii=False), encoding="utf-8")
+        try:
+            prec.load_labels(bp, "fake")
+            bad_ok = False
+        except ValueError:
+            bad_ok = True
+        check(f"坏标注必须抛：{why}", bad_ok)
+
+    broken = lab_tmp / "broken.json"
+    broken.write_text("{不是 json", encoding="utf-8")
+    try:
+        prec.load_labels(broken, "fake")
+        broken_ok = False
+    except ValueError:
+        broken_ok = True
+    check("坏标注文件必须抛（不当成没标注）", broken_ok)
+
 print("=" * 40)
 if failures:
     print(f"SELF-CHECK FAIL：{len(failures)} 项不过 -> {failures}")
