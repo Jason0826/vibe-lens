@@ -1436,6 +1436,170 @@ if hasattr(vibe_lens, "cycle_shape"):
 else:
     check("板块环分档函数存在（cycle_shape）", False, "还没写")
 
+# ---- 独立眼线的执行：装了就跑（v0.6.5）----
+# 用户拍板：工具不进包、用户自己装；装了就得真跑。这里用**假工具**（和假 tsc 同一招）造四种情况：
+# 跑通 / 跑崩 / 没给规则配置 / 没装——真装没装不影响这些断言，也不允许为了狗粮去改判据。
+_eye_root = Path(tempfile.mkdtemp()) / "eyerepo"
+(_eye_root / "lib").mkdir(parents=True)
+(_eye_root / "pubspec.yaml").write_text("name: eyerepo\n", encoding="utf-8")
+(_eye_root / "lib" / "a.dart").write_text("String a() => 'a';\n", encoding="utf-8")
+(_eye_root / "lib" / "main.dart").write_text("import 'a.dart';\nvoid main() { a(); }\n", encoding="utf-8")
+(_eye_root / "package.json").write_text(
+    '{"name":"eyerepo","version":"0.0.0","workspaces":["packages/*"]}\n', encoding="utf-8")
+(_eye_root / "package-lock.json").write_text(
+    '{"name":"eyerepo","lockfileVersion":3,"packages":{}}\n', encoding="utf-8")
+# TS 包也要有：deps.vuln（npm audit）只对 TS 仓出现在能力清单里——多语言夹具，别为测试改判据
+# （目录别叫 web/：SKIP_DIRS 里 web 是 Flutter 平台的产物目录）
+(_eye_root / "packages" / "app" / "src").mkdir(parents=True)
+(_eye_root / "packages" / "app" / "package.json").write_text(
+    '{"name":"eyeapp","version":"0.0.0"}\n', encoding="utf-8")
+(_eye_root / "packages" / "app" / "src" / "index.ts").write_text("export const ok = 1;\n", encoding="utf-8")
+
+
+def _fake_bin(dirpath, name, body):
+    """造一个假工具：name.cmd 包一层 python，shutil.which 能认出来（PATHEXT 带 .CMD）。"""
+    dirpath = Path(dirpath)
+    dirpath.mkdir(parents=True, exist_ok=True)
+    (dirpath / f"{name}.py").write_text(body, encoding="utf-8")
+    (dirpath / f"{name}.cmd").write_text(f'@python "%~dp0{name}.py" %*\r\n', encoding="utf-8")
+    return dirpath
+
+
+def _with_path(dirpath, fn, exclusive=False):
+    old = os.environ.get("PATH", "")
+    os.environ["PATH"] = str(dirpath) if exclusive else str(dirpath) + os.pathsep + old
+    try:
+        return fn()
+    finally:
+        os.environ["PATH"] = old
+
+
+_gl_ok = '''
+import sys, json, pathlib
+a = sys.argv[1:]
+src = a[a.index("--source") + 1]
+rep = pathlib.Path(a[a.index("--report-path") + 1])
+rep.write_text(json.dumps([{"RuleID": "generic-api-key", "File": src + "/a.dart",
+                            "StartLine": 3, "Description": "硬编码密钥",
+                            "Secret": "SECRET_TOKEN_SHOULD_NOT_LEAK"}]), encoding="utf-8")
+'''
+_sg_ok = '''
+import sys, json
+targets = [x for x in sys.argv[1:] if x.endswith("lib")]
+src = targets[0] if targets else sys.argv[-1]
+print(json.dumps({"version": "1.0", "results": [{"check_id": "swallowed-exception",
+  "path": src + "/main.dart", "start": {"line": 7, "col": 3},
+  "extra": {"message": "吞异常", "severity": "WARNING"}}], "errors": []}))
+'''
+_sg_bad = '''
+import sys
+sys.stderr.write("boom")
+sys.exit(3)
+'''
+_npm_ok = '''
+import sys, json
+print(json.dumps({"auditReportVersion": 3, "vulnerabilities": {
+  "left-pad": {"name": "left-pad", "severity": "high",
+               "via": [{"title": "Prototype Pollution", "severity": "high"}]}}}))
+'''
+_gl_crash = '''
+import sys
+sys.stderr.write("scan failed")
+sys.exit(1)
+'''
+
+_bin_ok = Path(tempfile.mkdtemp()) / "bin_ok"
+_fake_bin(_bin_ok, "gitleaks", _gl_ok)
+_fake_bin(_bin_ok, "semgrep", _sg_ok)
+_fake_bin(_bin_ok, "npm", _npm_ok)
+_sg_cfg = Path(tempfile.mkdtemp()) / "rules.yml"
+_sg_cfg.write_text("rules: []\n", encoding="utf-8")
+
+_eyef = _with_path(_bin_ok, lambda: vibe_lens.scan(
+    _eye_root, _dtmp() / "eyeout", analyze=True,
+    labels_path=_dtmp() / "el.json", rules_path=_dtmp() / "er.json",
+    semgrep_config=_sg_cfg, eyes_net=True))
+_eyef_all = _eyef
+_eyef = _eyef_all
+_eyf = [x for x in _eyef.get("analyzer_findings") or []]
+_gl = [x for x in _eyf if x.get("tool") == "gitleaks"]
+check("装了 gitleaks 就跑：命中带仓内相对路径 + 行号 + 规则 id",
+      bool(_gl) and _gl[0].get("file") == "lib/a.dart" and _gl[0].get("line") == 3
+      and _gl[0].get("code") == "generic-api-key", str(_gl[:1]))
+check("密钥值不进报告（--redact 摘掉；findings 里不许出现）",
+      "SECRET_TOKEN_SHOULD_NOT_LEAK" not in json.dumps(_eyef, ensure_ascii=False))
+_sg = [x for x in _eyf if x.get("tool") == "semgrep"]
+check("装了 semgrep + 给了规则就跑：结果归一成 file/line/code（check_id 去配置前缀）",
+      bool(_sg) and _sg[0].get("file") == "lib/main.dart" and _sg[0].get("line") == 7
+      and _sg[0].get("code") == "swallowed-exception", str(_sg[:1]))
+_npmf = [x for x in _eyf if x.get("tool") == "npm audit"]
+check("npm audit 解析出依赖漏洞（没有 file:line 就写 package.json + 行 0，不编行号）",
+      bool(_npmf) and _npmf[0].get("file") == "package.json" and _npmf[0].get("line") == 0
+      and _npmf[0].get("code", "").startswith("npm-audit/high/left-pad"), str(_npmf[:1]))
+
+_caps = {c["key"]: c for c in _eyef.get("capabilities") or []}
+check("跑过的能力写 ran（logic.smells / security.secrets / deps.vuln 三个都跑过）",
+      {k: _caps[k]["status"] for k in ("logic.smells", "security.secrets", "deps.vuln")}
+      == {"logic.smells": "ran", "security.secrets": "ran", "deps.vuln": "ran"},
+      str({k: _caps[k]["status"] for k in _caps}))
+
+# 没给规则配置：semgrep 不跑，但也不许说成"跑了 0 条"
+_nocfg = _with_path(_bin_ok, lambda: vibe_lens.scan(
+    _eye_root, _dtmp() / "eyeout2", analyze=True,
+    labels_path=_dtmp() / "el2.json", rules_path=_dtmp() / "er2.json"))
+_ncaps = {c["key"]: c for c in _nocfg.get("capabilities") or []}
+check("没给 semgrep 规则配置 = installed（说清缺什么），不是 ran、也不是 missing",
+      _ncaps["logic.smells"]["status"] == "installed" and "规则" in _ncaps["logic.smells"]["detail"],
+      str(_ncaps.get("logic.smells")))
+check("没给配置时 semgrep 一条 findings 都不产出（不冒充跑过）",
+      not [x for x in _nocfg.get("analyzer_findings") or [] if x.get("tool") == "semgrep"],
+      str([x.get("tool") for x in _nocfg.get("analyzer_findings") or []]))
+
+# 跑崩：退出码 1、没报告 → installed（"跑了但没跑成"），不是 ok 0 条
+_bin_bad = Path(tempfile.mkdtemp()) / "bin_bad"
+_fake_bin(_bin_bad, "gitleaks", _gl_crash)
+_fake_bin(_bin_bad, "semgrep", _sg_bad)
+_fake_bin(_bin_bad, "npm", _npm_ok)
+_bad = _with_path(_bin_bad, lambda: vibe_lens.scan(
+    _eye_root, _dtmp() / "eyeout3", analyze=True,
+    labels_path=_dtmp() / "el3.json", rules_path=_dtmp() / "er3.json",
+    semgrep_config=_sg_cfg, eyes_net=True))
+_bcaps = {c["key"]: c for c in _bad.get("capabilities") or []}
+check("工具跑崩 = installed + 说清没跑成（绝不当成 0 条 ok）",
+      _bcaps["security.secrets"]["status"] == "installed"
+      and "没跑成" in _bcaps["security.secrets"]["detail"]
+      and not [x for x in _bad.get("analyzer_findings") or [] if x.get("tool") == "gitleaks"],
+      str(_bcaps.get("security.secrets")))
+
+# 没装：一个工具都不在 PATH 里
+_empty_bin = Path(tempfile.mkdtemp()) / "bin_empty"
+_empty_bin.mkdir(parents=True)
+# 没装：把三只眼"藏起来"（只遮 which，不动 PATH——PATH 一空连 node/git 都没了，
+# 那是另一件事：机器上没 node 时 js_gate 会崩，记在 state 挂账里）
+_real_which = vibe_lens.shutil.which
+vibe_lens.shutil.which = lambda name, *a, **k: (
+    None if name in ("gitleaks", "semgrep", "npm") else _real_which(name, *a, **k))
+try:
+    _none = vibe_lens.scan(_eye_root, _dtmp() / "eyeout4", analyze=True,
+                           labels_path=_dtmp() / "el4.json", rules_path=_dtmp() / "er4.json")
+finally:
+    vibe_lens.shutil.which = _real_which
+_nc2 = {c["key"]: c for c in _none.get("capabilities") or []}
+check("没装就说 missing 并带装法（三个都不是 ran）",
+      all(_nc2[k]["status"] == "missing" and _nc2[k].get("hint")
+          for k in ("logic.smells", "security.secrets", "deps.vuln")),
+      str({k: _nc2[k]["status"] for k in _nc2}))
+
+# 联网开关：npm audit 默认不跑（要联网），带 --eyes-net 才跑
+_nonet = _with_path(_bin_ok, lambda: vibe_lens.scan(
+    _eye_root, _dtmp() / "eyeout5", analyze=True,
+    labels_path=_dtmp() / "el5.json", rules_path=_dtmp() / "er5.json",
+    semgrep_config=_sg_cfg))
+_netcaps = {c["key"]: c for c in _nonet.get("capabilities") or []}
+check("npm audit 默认不跑（要联网）：installed + 说清要 --eyes-net",
+      _netcaps["deps.vuln"]["status"] == "installed" and "--eyes-net" in _netcaps["deps.vuln"]["detail"],
+      str(_netcaps.get("deps.vuln")))
+
 print("=" * 40)
 if failures:
     print(f"SELF-CHECK FAIL：{len(failures)} 项不过 -> {failures}")

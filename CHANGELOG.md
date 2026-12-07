@@ -3,6 +3,30 @@
 > 给人读的版本账。**版本号只有一个权威**：`src/vibe_lens.py` 的 `VERSION`；
 > 本文件顶部必须与它一致——`test/self_check.py` 每次都会对账，两处各写一遍会当场红。
 
+## [0.6.5] — 2026-12-08
+
+**眼线真的跑起来了（P1 "装了就跑"）**。v0.6.2 只做探测+报缺，这一版接上执行：
+装了 gitleaks / semgrep / npm audit 就真跑，结果归一成 `file:line:code` 进同一份 findings。
+
+- **gitleaks**（硬编码密钥）：自带规则、离线可跑，`--redact` 保证**密钥值不进报告**。
+  **按源码根扫**（不扫全盘：koi 全盘含 .git 对象 3.7 万文件、>2 分钟，源码根 1 秒）——
+  扫了哪几个根写在 detail 里，没扫的地方不假装扫过。
+- **semgrep**（逻辑味道 / 危险 API）：它不带规则，本工具**也不联网拉规则**——
+  用 `--semgrep-config <规则.yml|目录>` 指；没给就报 installed + 缺什么。
+  Windows 上要给它 `PYTHONUTF8=1`（实测 1.188 按 cp936 读规则，中文 message 当场崩）。
+- **npm audit**（依赖漏洞）：要联网，**默认不跑**；`--eyes-net` 才跑。没有 lock 文件就报 missing。
+- 跑不成与 0 条严格分开：退出码异常 / 没产出报告 / JSON 坏了 → `failed`（能力清单写"跑了但没跑成"），
+  绝不冒充"0 条 ok"。`_tool_argv` 处理 Windows 的 `.cmd` 包装（npm 就是 npm.cmd——
+  CreateProcess 只认 .exe，不处理会"装了却说找不到"）。
+
+实测（2026-12-08 00:2x，koi / soulbridge）：gitleaks 扫 139 / 37 个源文件 → 各 **0 条**；
+semgrep 用一份 eval 临时规则（空 catch，不随包分发）在 koi 上 **26 条**；
+soulbridge `npm audit`（--eyes-net）**0 条**；tsc 0 条。koi 全程 16–65 秒（semgrep 冷启动占大头）。
+
+自检 180 → **190 项**（10 条：装了就跑 / 密钥不进报告 / 结果归一 / 跑崩不许当 0 条 /
+没给配置 = installed / 没装 = missing / 联网开关）。模板跟着改：眼线名单加 tool 标签
+（类型错误 / 疑似密钥 / 规则命中 / 依赖漏洞）、没有行号的不编行号、只列前 12 条并报数。
+
 ## [0.6.4] — 2026-12-07
 
 **评测反哺的两处口径修正 + 板块环分档**（P0 收尾）。v0.6.3 的 27 条标注把三处口径问题顶到眼前，

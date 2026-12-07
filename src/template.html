@@ -115,7 +115,7 @@
     <div id="rules"></div>
     <h2>▍结构标识（环 / 枢纽——认领过的会标出来）</h2>
     <div id="structs"></div>
-    <h2>▍独立眼线（dart analyze / tsc --noEmit 独立举报）</h2>
+    <h2>▍独立眼线（dart analyze / tsc / semgrep / gitleaks / npm audit 独立举报）</h2>
     <div id="ans"></div>
     <h2>▍能力清单（第三方工具不进包：装了我才用）</h2>
     <div id="caps"></div>
@@ -394,7 +394,7 @@ function kickoffBrief(){
   }
   const anErrs = (F.analyzer_errors || []).map(e => `${e.scope} ${e.tool}：${e.detail}`).join("；");
   L.push(F.analyzer_off
-    ? `独立眼线（analyzer / tsc）：--no-analyze 显式关掉了——不代表没问题。`
+    ? `独立眼线（analyzer / tsc / semgrep / gitleaks）：--no-analyze 显式关掉了——不代表没问题。`
     : F.analyzer_ran
       ? `独立眼线：${(F.analyzer_findings || []).length ? ((F.analyzer_findings.length) + " 条（明细 findings.json）") : "没报"}${anErrs ? `；但有分析单元没跑成：${anErrs}` : ""}。`
       : `独立眼线：没跑成（${anErrs || "没有可跑的眼线"}），不代表没问题。`);
@@ -719,11 +719,18 @@ if (F.analyzer_off) {
   anBox.innerHTML = `<div class='hint'>独立眼线没跑成（${AN_ERR || "没有可跑的眼线"}）——没有第二双眼睛，这里空不代表无警告</div>`;
 } else {
   const warns = F.analyzer_findings || [];
-  const body = warns.length ? warns.map((w,i)=>{
+  const AN_SHOW = 12;   // 取舍要可见：列前 12 条，其余报数（明细都在 findings.json）
+  const tagOf = tool => tool === "tsc --noEmit" ? "类型错误"
+    : tool === "dart analyze" ? "分析器"
+    : tool === "gitleaks" ? "疑似密钥"
+    : tool === "semgrep" ? "规则命中"
+    : tool === "npm audit" ? "依赖漏洞" : "警告";
+  const body = warns.length ? warns.slice(0, AN_SHOW).map((w,i)=>{
     const wf = String(w.file||"").replace(/\\/g,"/");
-    const tag = w.tool === "tsc --noEmit" ? "类型错误" : "警告";
-    return `<div class="cluster" data-f="${wf}" data-tool="${w.tool}" style="border-left:3px solid #d8a834"><b>${tag} ${String(i+1).padStart(2,"0")} · ${w.code}</b>
-     <span class="loc">${wf.split("/").slice(-2).join("/")}:${w.line}</span><span class="loc">${w.message}</span></div>`; }).join("")
+    const where = w.line ? `${wf.split("/").slice(-2).join("/")}:${w.line}` : wf;
+    return `<div class="cluster" data-f="${wf}" data-tool="${w.tool}" style="border-left:3px solid #d8a834"><b>${tagOf(w.tool)} ${String(i+1).padStart(2,"0")} · ${w.code}</b>
+     <span class="loc">${where}</span><span class="loc">${w.message}</span></div>`; }).join("")
+    + (warns.length > AN_SHOW ? `<div class='hint'>另有 ${warns.length - AN_SHOW} 条未列（明细见 findings.json）</div>` : "")
     : "<div class='hint'>无 ✅</div>";
   anBox.innerHTML = body + (AN_ERR ? `<div class='hint' style="color:#d8a834">另有没跑成的分析单元：${AN_ERR}——那几块判不了，不是没问题</div>` : "");
   document.querySelectorAll("#ans .cluster").forEach(el => el.addEventListener("click", ()=>{

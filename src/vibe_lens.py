@@ -12,7 +12,7 @@ vibe-lens — vibe coder 的代码体检仪：死代码候选 + 克隆簇 + 全�
 
 v0.1 支持 Dart/Flutter 包（pubspec.yaml + lib/）；Java/TS 在路上（ROADMAP）。
 """
-import argparse, fnmatch, hashlib, itertools, json, os, re, shutil, subprocess, sys, datetime
+import argparse, fnmatch, hashlib, itertools, json, os, re, shutil, subprocess, sys, datetime, tempfile
 from pathlib import Path
 from collections import defaultdict, deque
 
@@ -21,7 +21,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # 版本号只在这一处声明：CHANGELOG.md 顶部必须与它一致（self_check 会对账，
 # 防"代码一处、文档一处"的漂移，规则 6/27）。发版时改这里 + CHANGELOG + 打 tag。
-VERSION = "0.6.4"
+VERSION = "0.6.5"
 
 DIRECTIVE_RE = re.compile(r"^\s*(?:import|export|part)\s+['\"]([^'\"]+)['\"]", re.M)
 NAME_RE = re.compile(r"^name:\s*([^\s#]+)", re.M)
@@ -1278,10 +1278,15 @@ EYE_CATALOG = (
 )
 
 
-def capability_report(repo: Path, pkg_defs, langs, analyzer_ran: bool, found_count: int):
+def capability_report(repo: Path, pkg_defs, langs, analyzer_ran: bool, found_count: int, eyes=None):
     """能力清单：哪些检查现在能上岗、哪些装了没接、哪些根本没装（带装法）。
-    它不产生新判定，只回答"这份报告盖住了哪几块"——缺哪块必须写在脸上（规则 20）。"""
+    它不产生新判定，只回答"这份报告盖住了哪几块"——缺哪块必须写在脸上（规则 20）。
+
+    eyes（v0.6.5 起）：这一轮真跑过的第三方眼线，{key: (items, status, detail)}——
+    status 只有 ok / failed / no-config / needs-net / missing。跑过 = ran（带条数）；
+    跑了没跑成 = installed + 原因（绝不冒充 0 条）；没给配置 / 要联网 = installed + 缺什么。"""
     langs = set(langs)
+    eyes = eyes or {}
     has = {
         "dart": shutil.which("dart") is not None,
         "tsc": any(c.is_file() for c in
@@ -1305,9 +1310,18 @@ def capability_report(repo: Path, pkg_defs, langs, analyzer_ran: bool, found_cou
             detail = (f"这一轮跑了，{found_count} 条（明细见独立眼线）" if analyzer_ran
                       else "装了工具但这一轮没跑（--no-analyze 或没有可分析的项目文件）"
                       if probe_ok else spec["hint"])
+        elif spec["key"] in eyes:
+            items, st, why = eyes[spec["key"]]
+            if st == "ok":
+                status, detail = "ran", f"这一轮跑了，{len(items or [])} 条" + (f"（{why}）" if why else "")
+            elif st == "failed":
+                status, detail = "installed", f"跑了但没跑成：{why or '原因不明'}"
+            else:                       # no-config / needs-net / missing
+                status = "missing" if st == "missing" else "installed"
+                detail = why or spec["hint"]
         else:
             status = "installed" if probe_ok else "missing"
-            detail = "装了，但执行还没接上（下一刀接）" if probe_ok else spec["hint"]
+            detail = ("装了，但这一轮没跑到它（--no-analyze 或工具没被调度）" if probe_ok else spec["hint"])
         out.append({"key": spec["key"], "label": spec["label"], "tool": spec["tool"],
                     "status": status, "detail": detail, "hint": spec["hint"]})
     return out
@@ -1385,7 +1399,168 @@ def ts_analyze_repo(repo: Path, pkg_defs):
     first = ((r.stderr or r.stdout or "").strip().splitlines() or ["没输出"])[0]
     return None, "failed", f"tsc 退出码 {r.returncode}：{first}"
 
-# ---------- 出厂语法门 ----------
+# ---------- 第三方眼线的执行（"装了就跑"）----------
+# 三条硬规矩（都是被杀过的教训）：
+#   ① 工具不进包：只探测 PATH，不 npx、不自动装；没装就报 missing。
+#   ② 跑不成要能区分"没跑成"和"0 条结论"：退出码异常 / 没产出报告 / JSON 坏了 → failed，
+#      绝不冒充 ok 0 条（与 fake tsc 同一个口径）。
+#   ③ 不把秘密抄进报告：gitleaks 一律 --redact，findings 只留规则 id 与位置，不写 match/secret。
+EYE_TIMEOUT = 300
+SG_RULE_CONFIG_NAMES = (".semgrep.yml", "semgrep.yml", ".semgrep.yaml", "semgrep.yaml")
+
+
+def _tool_argv(path, *args):
+    """拼 argv。Windows 上有的工具是 .cmd/.bat 包装（npm 就是 npm.cmd），
+    CreateProcess 只认 .exe，必须经 cmd /c——否则"装了却说找不到"（真实踩过）。"""
+    if path.lower().endswith((".cmd", ".bat")):
+        return ["cmd", "/c", path, *args]
+    return [path, *args]
+
+
+def _run_eye(cmd, cwd, timeout=EYE_TIMEOUT):
+    """跑一只眼。返回 (CompletedProcess | None, 错误说明 | None)。
+    PYTHONUTF8=1：semgrep 在 Windows 上按 cp936 读规则文件，中文 message 会当场崩（实测 1.188）。"""
+    env = dict(os.environ)
+    env["PYTHONUTF8"] = "1"
+    try:
+        r = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=timeout, env=env)
+    except subprocess.TimeoutExpired:
+        return None, f"超时（>{timeout} 秒），没跑完"
+    except FileNotFoundError:
+        return None, "工具不可用（PATH 里找不到）"
+    return r, None
+
+
+def _repo_rel(repo: Path, p: str) -> str:
+    try:
+        return Path(p).resolve().relative_to(repo.resolve()).as_posix()
+    except (ValueError, OSError):
+        return str(p).replace("\\", "/")
+
+
+def gitleaks_analyze(repo: Path, roots=None):
+    """硬编码密钥 / 凭据。gitleaks 自带规则，离线可跑；--redact 保证密钥不进报告。
+
+    **按源码根扫**，不扫全盘：全盘会把 .git 的对象文件也走一遍（koi 实测 3.7 万文件、>2 分钟），
+    而密钥的覆盖面本来就该是"本工具真读的那些产品代码"。扫了哪些根写在 detail 里——
+    没扫的地方（.git / build / 第三方）不假装扫过（规则 18/20）。"""
+    gl = shutil.which("gitleaks")
+    if gl is None:
+        return None, "missing", "没装 gitleaks（PATH 里找不到；官方 release 单文件）"
+    roots = [Path(r) for r in (roots or [repo]) if Path(r).is_dir()]
+    if not roots:
+        return None, "missing", "没有可扫的源码根（没有分析到任何包）"
+    items, scanned, failed = [], 0, []
+    for root in roots:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+            scanned += len(filenames)
+        report = Path(tempfile.mkdtemp(prefix="vibe_gl_")) / "gitleaks.json"
+        r, err = _run_eye(_tool_argv(gl, "detect", "--no-git", "--redact", "--no-banner",
+                                     "--source", str(root), "--report-format", "json",
+                                     "--report-path", str(report), "--exit-code", "0"), repo)
+        if err:
+            failed.append(f"{_repo_rel(repo, str(root))}：{err}")
+            continue
+        if not report.is_file():
+            first = ((r.stderr or r.stdout or "").strip().splitlines() or ["没输出"])[0]
+            failed.append(f"{_repo_rel(repo, str(root))}：退出码 {r.returncode} 且没有报告（{first}）")
+            continue
+        try:
+            data = json.loads(report.read_text(encoding="utf-8") or "[]")
+        except json.JSONDecodeError as e:
+            failed.append(f"{_repo_rel(repo, str(root))}：报告不是合法 JSON（{e}）")
+            continue
+        for x in data:
+            if not isinstance(x, dict):
+                continue
+            items.append({"file": _repo_rel(repo, x.get("File") or ""),
+                          "line": int(x.get("StartLine") or 0),
+                          "severity": "error", "code": x.get("RuleID") or "gitleaks",
+                          "message": (x.get("Description") or "疑似硬编码凭据") + "（值已抹掉）"})
+    if failed and not items:
+        return None, "failed", "；".join(failed[:2])
+    detail = f"扫了 {len(roots)} 个源码根（约 {scanned} 个文件）"
+    if failed:
+        detail += f"；{len(failed)} 个根没扫成：{'；'.join(failed[:2])}"
+    return items, "ok", detail
+
+
+def semgrep_analyze(repo: Path, config: Path = None, roots=None):
+    """逻辑味道 / 危险 API。**本工具不联网拉规则**：config 必须由调用方给（--semgrep-config）。
+    没给 = installed（说清缺什么），不是 missing，也不是 ran。
+    roots = 扫哪些目录（与 gitleaks 同一份覆盖口径：产品代码的源码根，不扫 .git/build）。"""
+    sg = shutil.which("semgrep")
+    if sg is None:
+        return None, "missing", "没装 semgrep（PATH 里找不到；pip install semgrep）"
+    if config is None:
+        return None, "no-config", ("装了 semgrep，但没给规则配置——它不带规则（本工具也不联网拉规则）："
+                                   "用 --semgrep-config <规则.yml 或目录> 指一份")
+    cfg = Path(config)
+    if not cfg.exists():
+        return None, "failed", f"规则配置不存在：{cfg}"
+    targets = [str(r) for r in (roots or [repo]) if Path(r).is_dir()] or [str(repo)]
+    r, err = _run_eye(_tool_argv(sg, "--json", "--quiet", "--no-rewrite-rule-ids",
+                                 "--config", str(cfg), *targets), repo)
+    if err:
+        return None, "failed", f"semgrep {err}"
+    try:
+        data = json.loads(r.stdout or "")
+    except json.JSONDecodeError:
+        first = ((r.stderr or r.stdout or "").strip().splitlines() or ["没输出"])[0]
+        return None, "failed", f"semgrep 退出码 {r.returncode} 且输出不是合法 JSON：{first}"
+    errors = data.get("errors") or []
+    items = []
+    for x in data.get("results") or []:
+        extra = x.get("extra") or {}
+        start = x.get("start") or {}
+        items.append({"file": _repo_rel(repo, x.get("path") or ""),
+                      "line": int(start.get("line") or 0),
+                      "col": int(start.get("col") or 0),
+                      "severity": (extra.get("severity") or "WARNING").lower(),
+                      "code": x.get("check_id") or "semgrep",
+                      "message": extra.get("message") or ""})
+    if r.returncode not in (0, 1) and not items:
+        return None, "failed", f"semgrep 退出码 {r.returncode}：{errors[:1] or '没输出'}"
+    detail = f"扫了 {len(targets)} 个源码根"
+    if errors:
+        detail += f"；{len(errors)} 个文件没法解析（结论只覆盖能解析的）"
+    return items, "ok", detail
+
+
+def npm_audit_analyze(repo: Path, allow_network: bool):
+    """依赖漏洞。npm audit 要联网（registry），所以默认**不跑**：--eyes-net 才跑。"""
+    np = shutil.which("npm")
+    if np is None:
+        return None, "missing", "没装 npm（PATH 里找不到）"
+    if not (repo / "package-lock.json").is_file():
+        return None, "missing", "没有 package-lock.json，npm audit 跑不了（没有锁定版本可查）"
+    if not allow_network:
+        return None, "needs-net", "要联网查 registry（加 --eyes-net 才跑；默认不替你联网）"
+    r, err = _run_eye(_tool_argv(np, "audit", "--json", "--audit-level=none"), repo, timeout=120)
+    if err:
+        return None, "failed", f"npm audit {err}"
+    try:
+        data = json.loads(r.stdout or "")
+    except json.JSONDecodeError:
+        first = ((r.stderr or r.stdout or "").strip().splitlines() or ["没输出"])[0]
+        return None, "failed", f"npm audit 输出不是合法 JSON：{first}"
+    vulns = data.get("vulnerabilities") or {}
+    if not isinstance(vulns, dict):
+        return None, "failed", "npm audit 的报告形状不认识（vulns 不是对象）"
+    items = []
+    for name, v in sorted(vulns.items()):
+        if not isinstance(v, dict):
+            continue
+        sev = (v.get("severity") or "unknown").lower()
+        titles = [x.get("title") for x in (v.get("via") or []) if isinstance(x, dict) and x.get("title")]
+        items.append({"file": "package.json", "line": 0, "severity": sev,
+                      "code": f"npm-audit/{sev}/{name}",
+                      "message": titles[0] if titles else f"{name} 有已知漏洞"})
+    return items, "ok", None
+
+
 
 def js_gate(html_path):
     """HTML 内联脚本必须通过 node --check 才算出厂。
@@ -2137,11 +2312,16 @@ def health_summary(findings):
                      f"（只回答「谁依赖它」，不判死活）；{out.get('unconnected', 0)} 个"
                      f"不依赖本仓产品代码，未接线")
     miss = [c for c in findings.get("capabilities") or [] if c.get("status") == "missing"]
+    stuck = [c for c in findings.get("capabilities") or [] if c.get("status") == "installed"
+             and c.get("key") != "logic.types"]     # 类型眼线"没跑"由 analyzer 那条备注说
     if miss:
         names = "、".join(c["label"] for c in miss[:3])
         more = f" 等 {len(miss)} 项" if len(miss) > 3 else ""
         notes.append(f"{len(miss)} 项检查没上岗（{names}{more}）——装工具就能补，"
                      f"不是「查过没问题」")
+    if stuck:
+        bits = "、".join(f"{c['label']}：{c['detail'].split('：')[0].split('（')[0]}" for c in stuck[:2])
+        notes.append(f"{len(stuck)} 项装了但没跑（{bits}）——那几块没查，不是没问题")
     stats = findings.get("scan_stats") or {}
     if stats and stats.get("read_only_verified") is False:
         notes.append(f"⚠ 只读审计异常：目标仓被改动 {stats.get('target_writes')} 处")
@@ -2171,7 +2351,8 @@ def git_head(repo: Path):
 
 
 def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rules_path: Path = None,
-         diff_path: Path = None, history_window: int = 200):
+         diff_path: Path = None, history_window: int = 200,
+         semgrep_config: Path = None, eyes_net: bool = False):
     repo = repo.resolve()
     out_dir = Path(out_dir).resolve()
     labels_path = Path(labels_path).resolve() if labels_path else default_labels_path(repo)
@@ -2213,6 +2394,21 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     eyes = [(p["name"], p["analyzer"]) for p in packages if p.get("analyzer")]
     if analyze and any(det.lang == "ts" for _, _, det in pkg_defs):
         eyes.append(("/", eye_result("tsc --noEmit", ts_analyze_repo(repo, pkg_defs))))
+    # 第三方眼线（"装了就跑"）：仓级跑，离线优先；跑不成如实说，不冒充 0 条。
+    eye_runs = {}      # capability key -> (items, status, detail)
+    if analyze:
+        roots = [p / det.source_dir for p, _, det in live]
+        gl = gitleaks_analyze(repo, roots)
+        sg = semgrep_analyze(repo, semgrep_config, roots)
+        na = npm_audit_analyze(repo, eyes_net)
+        for tool, got, cap_keys in (("gitleaks", gl, ("security.secrets",)),
+                                    ("semgrep", sg, ("logic.smells", "security.sast")),
+                                    ("npm audit", na, ("deps.vuln",))):
+            items, st, detail = got
+            if st in ("ok", "failed"):       # 只有真跑过（成功或跑崩）才进眼线名单
+                eyes.append((repo.name, eye_result(tool, got)))
+            for key in cap_keys:
+                eye_runs[key] = got
     merged_clones = sorted([c for p in packages for c in p["clones_human"]], key=lambda c: -c["span"])
     # 共变率：只读 git log。不可用就说不可用——"算不了"不许印成"没问题"（规则 20）。
     why = history_unavailable_reason(repo) if history_window else "--no-history（显式关掉了）"
@@ -2282,7 +2478,8 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     # 能力清单：不产生判定，只回答"这份报告盖住了哪几块、缺的怎么补"（工具不进包，用户自己装）
     findings["capabilities"] = capability_report(
         repo, pkg_defs, findings["languages"], findings["analyzer_ran"],
-        len(findings["analyzer_findings"]))
+        sum(1 for x in findings["analyzer_findings"]
+            if x.get("tool") in ("dart analyze", "tsc --noEmit")), eyes=eye_runs)
     all_nodes = [n for p in packages for n in p["graph"]["nodes"]] + outside_nodes
     mods = {}
     for n in all_nodes:
@@ -2461,7 +2658,11 @@ def main():
     ap.add_argument("--version", action="version", version=f"vibe-lens {VERSION}",
                     help="打印版本号（与 CHANGELOG 顶部同一个数）")
     ap.add_argument("--repo", required=True, help="目标仓库路径（只读）")
-    ap.add_argument("--no-analyze", action="store_true", help="跳过 dart analyze")
+    ap.add_argument("--no-analyze", action="store_true", help="跳过独立眼线（analyzer / tsc / semgrep / gitleaks）")
+    ap.add_argument("--semgrep-config", default=None, metavar="PATH",
+                    help="semgrep 的规则文件或目录（本工具不联网拉规则；不给就报「缺规则配置」）")
+    ap.add_argument("--eyes-net", action="store_true",
+                    help="允许需要联网的眼线（npm audit 查 registry）跑；默认不替你联网")
     ap.add_argument("--out", default=None, help="产物目录（默认 out/<仓库名>/）")
     ap.add_argument("--labels", default=None, help="标注库文件（默认 labels/<仓库名>.json）")
     ap.add_argument("--set-label", action="append", default=[], metavar="板块=职责",
@@ -2528,7 +2729,9 @@ def main():
     try:
         f = scan(repo, out_dir, analyze=not args.no_analyze, labels_path=labels_path,
                  rules_path=rules_path, diff_path=Path(args.diff) if args.diff else None,
-                 history_window=args.history_window)
+                 history_window=args.history_window,
+                 semgrep_config=Path(args.semgrep_config) if args.semgrep_config else None,
+                 eyes_net=args.eyes_net)
     except ValueError as e:
         # 坏规则文件 / 坏 JSON / 规则库属于别的仓 / 旧产物口径不符：都给一句人话，不甩 traceback
         sys.exit(str(e))
