@@ -130,6 +130,7 @@
   <b>填充色 = 死活</b>：<span class="dot" style="background:#7ee787"></span>入口
   <span class="dot" style="background:#3b6ea5"></span>活
   <span class="dot" style="background:#e5534b"></span>死码候选
+  <span class="dot" style="background:#60a5fa"></span>仅脚本引用
   <span class="dot" style="background:#d8a834"></span>仅测试引用
   <span class="dot" style="background:#8b5cf6"></span>包外依赖者（根 scripts/ 这类，只算"谁依赖产品代码"，不判死活）
   <span class="dot" style="background:transparent;border:2px solid #f59e0b;width:6px;height:6px"></span><b>橙圈 = 参与克隆</b>（可与死码叠加：红点+橙圈 = 既死又在被抄）· 框=板块 · 线=import（**默认只画聚焦节点的线**，点「连线：聚焦」可全开）
@@ -224,7 +225,7 @@ const cy = cytoscape({ container: document.getElementById("map"),
   wheelSensitivity:0.2,
   style:[
     { selector:"node", style:{
-      "background-color":(n)=>n.data("mod")?"#0e1a2e":(n.data("status")==="entry"?"#34d399":n.data("status")==="orphan"?"#ef4444":n.data("status")==="dead"?"#fb923c":n.data("status")==="testonly"?"#d8a834":n.data("status")==="outside"?"#8b5cf6":"#4a7dbd"),
+      "background-color":(n)=>n.data("mod")?"#0e1a2e":(n.data("status")==="entry"?"#34d399":n.data("status")==="orphan"?"#ef4444":n.data("status")==="dead"?"#fb923c":n.data("status")==="scriptonly"?"#60a5fa":n.data("status")==="testonly"?"#d8a834":n.data("status")==="outside"?"#8b5cf6":"#4a7dbd"),
       "background-opacity":0.95,
       width:(n)=>n.data("mod")?1:Math.max(16,Math.min(34,Math.sqrt(n.data("lines"))*2.3)),
       height:(n)=>n.data("mod")?1:Math.max(16,Math.min(34,Math.sqrt(n.data("lines"))*2.3)),
@@ -261,7 +262,7 @@ let pulseOn = false;
 setInterval(()=>{ pulseOn=!pulseOn;
   cy.nodes("[clone]").forEach(n=>n.style("border-width", pulseOn?4:2.5)); }, 900);
 
-const STATUS_CN = { entry:"入口 main", ok:"活代码", orphan:"零引用孤儿", dead:"传递死码", testonly:"仅测试引用", outside:"包外依赖者（不判死活）" };
+const STATUS_CN = { entry:"入口 main", ok:"活代码", orphan:"零引用孤儿", dead:"传递死码", scriptonly:"仅脚本引用", testonly:"仅测试引用", outside:"包外依赖者（不判死活）" };
 const infoBox = document.getElementById("info"), infoBody = document.getElementById("info-body");
 function showInfo(html){ infoBody.innerHTML = html; infoBox.style.display = "block"; }
 function copyAgent(txt, btn){
@@ -278,7 +279,7 @@ function kickoffBrief(){
   const t = F.totals, name = F.repo.split(/[\\/]/).pop();
   const L = [];
   L.push(`【项目开工简报 · ${name}】由 vibe-lens 静态体检生成（import 图可达性 + ≥8 行逐字克隆检测）。候选制：只指认现场，判定权在你；动每一处前先确认，反射/动态入口要人工排除。`);
-  L.push(`规模：${t.source_files} 个源文件（${(F.languages || []).join(", ") || "?"}），入口可达 ${t.reachable_from_main}` + (t.test_only ? `，仅测试引用 ${t.test_only}` : "") + "。");
+  L.push(`规模：${t.source_files} 个源文件（${(F.languages || []).join(", ") || "?"}），入口可达 ${t.reachable_from_main}` + (t.script_only ? `，仅脚本引用 ${t.script_only}` : "") + (t.test_only ? `，仅测试引用 ${t.test_only}` : "") + "。");
   const out = F.outside || {};
   if (out.total) L.push(`包外源文件 ${out.total} 个：${out.connected || 0} 个依赖本仓产品代码（已接进图、只当依赖者，查"改上游会波及哪个脚本"用它们）` + (out.unconnected ? `；${out.unconnected} 个自成一体（改了产品代码也波及不到）` : "") + "。");
   const coTxt = c => {
@@ -315,6 +316,7 @@ function kickoffBrief(){
   const deads = [
     ...F.orphans.map(f => ({ f, ty: "零引用孤儿：没有任何文件引用它" })),
     ...F.transitive_dead.map(d => ({ f: d.file, ty: `传递死码：引用它的 ${d.referenced_by.map(x => x.split("/").pop()).join(",")} 自己已死` })),
+    ...(F.script_only || []).map(f => ({ f, ty: "仅脚本引用：活在一根命令行里" })),
     ...(F.test_only || []).map(f => ({ f, ty: "仅测试引用：黄色候选" }))
   ];
   if (deads.length) {
@@ -341,7 +343,8 @@ function kickoffBrief(){
   }
   const R2 = F.rules || {exists: false};
   const SG = F.signals || [];
-  const openS = SG.filter(s => !s.acked), ackS = SG.filter(s => s.acked);
+  const openS = SG.filter(s => !s.acked && !s.structural), ackS = SG.filter(s => s.acked);
+  const structS = SG.filter(s => !s.acked && s.structural);
   const cutLine = s => {
     const cs = s.cut_candidates || [];
     if (!cs.length) return "";
@@ -373,7 +376,11 @@ function kickoffBrief(){
     openS.slice(0, 8).forEach(s => L.push(`  · ${sigDesc(s)}`));
     if (openS.length > 8) L.push(`  （另有 ${openS.length - 8} 处未列，明细见 findings.json）`);
   } else {
-    L.push(`结构标识：${SG.length ? "全部已认领（理由在 findings.json）" : "无环、无超大枢纽"}`);
+    L.push(`结构标识：${SG.length ? "没有待处理的环/枢纽（结构性环与已认领的见下）" : "无环、无超大枢纽"}`);
+  }
+  if (structS.length) {
+    L.push(`结构性环 ${structS.length} 条（不计待处理：板块粒度或单个接线文件造成）：` +
+      structS.slice(0, 4).map(s => sigDesc(s).split(" → ")[0]).join("；") + (structS.length > 4 ? " 等" : ""));
   }
   if (ackS.length) {
     L.push(`已认领 ${ackS.length} 处（不算问题，但仍留在报告里）：${ackS.slice(0, 5).map(sigDesc).join("；")}${ackS.length > 5 ? " 等" : ""}`);
@@ -579,6 +586,7 @@ if (location.hash === "#selftest") setTimeout(()=>{
 const deadItems = [
   ...F.orphans.map(f => ({file:f, type:"零引用孤儿", ref:"任何文件都没引用它"})),
   ...F.transitive_dead.map(d => ({file:d.file, type:"传递死码", ref:"引用它的 "+d.referenced_by.map(x=>x.split("/").pop()).join(",")+" 自己已死"})),
+  ...(F.script_only||[]).map(f => ({file:f, type:"仅脚本引用", ref:"只有脚本引用它（tool/ · bin/ · scripts/——脚本是活入口，删之前先看那个脚本）"})),
   ...(F.test_only||[]).map(f => ({file:f, type:"仅测试引用", ref:"只有测试文件引用它（黄色候选）"}))
 ];
 // 死码候选的"名字还活在哪里"：import 图说没人引用它，但测试串/脚本路径里可能还点它的名。
@@ -597,7 +605,7 @@ const refPrompt = f => {
   return `删它之前先看这些点名（${r.count} 处，只列前 ${(r.items || []).length}）：${list}。逐条确认是不是"早就该一起删"的残留；如果某条测试其实在用它，那它就不是死码。`;
 };
 document.getElementById("deads").innerHTML = deadItems.length ? deadItems.map((d,i)=>
-  `<div class="cluster" data-f="${d.file}" style="border-left:3px solid ${d.type==="仅测试引用"?"#d8a834":"#e5534b"}"><b>候选 ${String(i+1).padStart(2,"0")} · ${d.type}</b>
+  `<div class="cluster" data-f="${d.file}" style="border-left:3px solid ${d.type==="零引用孤儿"||d.type==="传递死码"?"#e5534b":d.type==="仅脚本引用"?"#60a5fa":"#d8a834"}"><b>候选 ${String(i+1).padStart(2,"0")} · ${d.type}</b>
    <span class="loc">${d.file}</span><span class="loc">${d.ref}</span>${refLine(d.file)}</div>`).join("")
   : "<div class='hint'>无 ✅</div>";
 document.querySelectorAll("#deads .cluster").forEach(el => el.addEventListener("click", ()=>{
@@ -645,7 +653,9 @@ document.querySelectorAll("#rules .cluster").forEach(el => el.addEventListener("
 
 // ---- 结构标识：环与枢纽（信号流；认领过的不算待处理，但仍留在名单里）----
 const SIG = F.signals || [];
-const openSig = SIG.filter(s => !s.acked), ackedSig = SIG.filter(s => s.acked);
+const openSig = SIG.filter(s => !s.acked && !s.structural), ackedSig = SIG.filter(s => s.acked);
+// 结构性环：板块粒度（父子目录）或单个接线文件造成的环——不进"待处理"，但也不许消失。
+const structSig = SIG.filter(s => !s.acked && s.structural);
 const sigLabel = s => s.kind === "hub" ? `枢纽 · 被 ${s.fan_in} 个文件直接引用`
   : s.kind === "cycle-module" ? `板块环 · ${modLabel(s.pair[0])} ↔ ${modLabel(s.pair[1])}`
   : `文件环 · ${s.pair.length} 个文件互相可达`;
@@ -660,8 +670,9 @@ const GENH = ((F.rules || {}).hubs_generated) || [];
 const genHubRow = GENH.length
   ? `<div class="hint">生成物枢纽 ${GENH.length} 个（单列 · 不算人工枢纽 · 不进待处理）：${GENH.slice(0, 4).map(h => `${h.file}（被 ${h.fan_in} 个文件引用${h.acked ? "，已认领" : ""}）`).join("、")}${GENH.length > 4 ? ` 等 ${GENH.length} 个` : ""}——扇入大是生成器的性质，要拆该改生成器</div>`
   : "";
-document.getElementById("structs").innerHTML = (openSig.length || ackedSig.length || GENH.length)
+document.getElementById("structs").innerHTML = (openSig.length || ackedSig.length || GENH.length || structSig.length)
   ? openSig.map((s,i)=>`<div class="cluster" data-s="${i}" style="border-left:3px solid #22d3ee"><b>${sigLabel(s)}</b><span class="loc">${sigDetail(s)}</span></div>`).join("")
+    + (structSig.length ? `<div class="hint">结构性环 ${structSig.length} 条（不计待处理：板块粒度或单个接线文件造成，理由见 findings.json · rules.structural_cycles）：${structSig.slice(0,3).map(s=>sigLabel(s)).join("；")}${structSig.length>3?" 等":""}</div>` : "")
     + (ackedSig.length ? `<div class="hint">已认领 ${ackedSig.length} 处（不算问题，理由：${ackedSig.slice(0,3).map(s=>s.why||"").join("；")}${ackedSig.length>3?" 等":""}）</div>` : "")
     + genHubRow
   : "<div class='hint'>无 ✅</div>";
@@ -863,8 +874,9 @@ document.getElementById("rail").addEventListener("click", () => { if (currentVie
 const modOf = {}, modStat = {};
 G.nodes.forEach(n => {
   modOf[n.id] = n.module;
-  const s = modStat[n.module] = modStat[n.module] || { dead: 0, testonly: 0, ok: 0, outside: 0 };
+  const s = modStat[n.module] = modStat[n.module] || { dead: 0, scriptonly: 0, testonly: 0, ok: 0, outside: 0 };
   if (n.status === "orphan" || n.status === "dead") s.dead++;
+  else if (n.status === "scriptonly") s.scriptonly++;
   else if (n.status === "testonly") s.testonly++;
   else if (n.status === "outside") s.outside++;
   else s.ok++;
@@ -943,6 +955,7 @@ const modCy = cytoscape({
       "font-family": '"Segoe UI","Microsoft YaHei",sans-serif' } },
     { selector: "node.dead", style: { "border-color": "#e5534b", "background-color": "#1b0f14" } },
     { selector: "node.testonly", style: { "border-color": "#d8a834", "background-color": "#1a1508" } },
+{ selector: "node.scriptonly", style: { "border-color": "#60a5fa", "background-color": "#0f1a2b" } },
     { selector: "edge", style: { width: "data(w2)", "line-color": "#38bdf8aa", "target-arrow-color": "#38bdf8cc",
       "target-arrow-shape": "vee", "arrow-scale": 0.9, "curve-style": "bezier", opacity: 0.75 } },
     { selector: "edge.cyc", style: { "line-color": "#f59e0bcc", "target-arrow-color": "#f59e0b", "line-style": "dashed" } },
@@ -962,7 +975,7 @@ modCy.on("tap", "node", e => {
     .removeClass("dimmed").addClass("focusE");
   cy.fit(kids, 120);
   showInfo(`<h3>板块 ${modLabel(key)}</h3>
-    <div class="row">${(modStat[key] || {}).ok || 0} 个活文件 · ${(modStat[key] || {}).dead || 0} 个死码候选 · ${(modStat[key] || {}).testonly || 0} 个仅测试引用${(modStat[key] || {}).outside ? ` · ${modStat[key].outside} 个包外依赖者（不判死活）` : ""}</div>
+    <div class="row">${(modStat[key] || {}).ok || 0} 个活文件 · ${(modStat[key] || {}).dead || 0} 个死码候选 · ${(modStat[key] || {}).scriptonly || 0} 个仅脚本引用 · ${(modStat[key] || {}).testonly || 0} 个仅测试引用${(modStat[key] || {}).outside ? ` · ${modStat[key].outside} 个包外依赖者（不判死活）` : ""}</div>
     <div class="dim2">${key}</div>
     <div class="dim2">职责：${LB[key] ? LB[key].text : "未标注（用 --set-label 写一句）"}</div>`);
 });

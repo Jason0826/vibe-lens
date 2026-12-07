@@ -1,6 +1,6 @@
 # state.md — vibe-lens 接手须知
 
-> 最后核对：2026-12-07 23:10 · **v0.6.3**（评测第二半：精确率——27 条发现全标完，koi 6/18、soulbridge 4/9；数字不好看但每条带依据）
+> 最后核对：2026-12-07 23:40 · **v0.6.4**（评测反哺：脚本算引用者 / 点名不再同名误配 / 板块环分档——koi 待处理 12→3，精确率 7/9）
 
 ## 新会话怎么开工（先读这三段，其余按需）
 
@@ -22,6 +22,15 @@
 - **一个表示**：同一件事只留一处表示，引入新表示时旧表示同一次退场
 
 ## 现在到哪了
+
+**v0.6.4（2026-12-07）**：**评测反哺的三处口径修正**。① 脚本（`tool/`/`bin/`/`scripts/`）的 import 也算
+引用者，死码多一档 `script_only`（koi 的 `engine_command.dart` 从"仅测试引用"改成"仅脚本引用"——
+`ui/tool/supervisor_smoke.dart` 真在用）；② `dead_references` 对 import 行做解析校验，同名不同目录不再
+误配（soulbridge `affect/rules.ts` 那 16 条 `./rules.ts` 是另一个文件）；③ `cycle_shape` 把板块环分
+「结构性」（父子板块 / 组装根接线）与「真缠绕」，结构性环单列 `rules.structural_cycles`、不进待处理但
+不消失；两个文件互引不算结构性（反证过）。实测：koi 待处理 **12 → 3**（结构性环 11：父子 6 + 组装根 5）、
+soulbridge **5 → 3**（结构性环 2）；精确率 **koi 6/18 → 7/9、soulbridge 4/9 → 4/7**。
+`SCHEMA_VERSION` 5→6；自检 170 → **180 项**；变异 7/7。
 
 **v0.6.3（2026-12-07）**：**评测第二半——精确率**（P0 收口）。注入实验量召回，这一半量"报出来的
 有几条真该动手"。`eval/precision.py` + `eval/labels/<仓>.json`：每条**开放**发现一个 verdict
@@ -112,19 +121,12 @@ tag `v0.1.1`。
 生成物不是人工枢纽（A1 认领仍生效）· koi 6 个克隆簇里 4 个是"长得像"不是重复 · 那个黄色候选
 `category_browse_page.dart` 有 6 处点名、是活代码。
 
-## 下一件（P0 已收口；标注把三处口径缺口顶到了眼前）
+## 下一件（P0 与它的三处收尾都已收口；现在轮到 P1）
 
-0. **P0 的收尾：三处口径修正**（都是 v0.6.3 标注时逼出来的，有标注当证据）：
-   a. **side 脚本要算引用者**：`tool/`、`scripts/` 的 import 现在只进 search 边，不进 `test_reach`/
-      `imported_by` → koi `engine_command.dart` 被报「仅测试引用」，而 `ui/tool/supervisor_smoke.dart`
-      （@tool koi-supervisor-smoke）真在用。修法：与测试同一条路（"只有测试/脚本引用"），或单列 `script_only`。
-   b. **`dead_references` 按文件名找引用、不分目录**：soulbridge `affect/rules.ts` 被 16 条
-      `src/index.ts:62 './rules.ts'`（另一个文件）误配。修法：能解析 import 的就按解析结果判，只对
-      字符串/动态引用退化成名字匹配。
-   c. **板块环的粒度**：koi 10 条开放环全是"父板块当杂项桶 / 内核与组装根同住一个目录 / 页面互跳"。
-      修法：`relation` 已有"父子/不同分支"，据此把环分成"结构性（父子/收拢）"与"真缠绕"两档，
-      默认只把后者算进待处理；真缠绕的判定不能被降噪掉（要有一条断言钉住）。
-   三件都要**红先于绿**；改判据要跑变异。
+0. ~~P0 的收尾：三处口径修正~~ **已完成（v0.6.4）**：脚本 import 算引用者（`script_only` 一档）·
+   `dead_references` 按解析结果校验同名 import · `cycle_shape` 把板块环分「结构性 / 真缠绕」。
+   效果：koi 待处理 12→3、soulbridge 5→3，精确率 7/9 与 4/7。剩下的"环是导航"那条（文件环）
+   仍是假发现，要判它得懂 Flutter 路由语义——**故意不做**（判据只吃文件和边，不为一个框架特判）。
 1. **P1 多眼聚合**（逻辑/安全）：**第一刀已完成（v0.6.2：能力清单——探测 + 报缺 + 装法，工具不进包）**。
    剩下的是"装了就跑"：把 `eye_result` 从 Dart/TS 扩成注册表（eslint / semgrep / gitleaks / npm audit），
    同口径"找不到就说没装、不联网"；先过 P0 的注入样本（密钥/吞异常/空 catch 三类）。
@@ -135,12 +137,12 @@ tag `v0.1.1`。
 ## 判据与命令
 
 ```powershell
-python src/vibe_lens.py --version      # vibe-lens 0.6.3（版本号只在代码里声明一次）
+python src/vibe_lens.py --version      # vibe-lens 0.6.4（版本号只在代码里声明一次）
 python -m compileall -q src test       # 语法
-python test/self_check.py              # 170 项 / 13–15 秒（含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 假 tsc 夹具）
-python test/mutate_check.py            # 7 变异必须全红（活的判据看守，约 30–115 秒随负载）
-python src/vibe_lens.py --repo ..\koi --no-analyze          # Dart：137 文件（2026-12-07 23:09）
-python src/vibe_lens.py --repo ..\soulbridge --no-analyze   # TS：37 源文件 / 包外 166（12 接进图）
+python test/self_check.py              # 180 项 / 13–20 秒（含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 假 tsc 夹具）
+python test/mutate_check.py            # 7 变异必须全红（活的判据看守，约 105–215 秒随负载）
+python src/vibe_lens.py --repo ..\koi --no-analyze          # Dart：137 文件 / 待处理 3（结构性环 11 单列）
+python src/vibe_lens.py --repo ..\soulbridge --no-analyze   # TS：37 源文件 / 待处理 3 / 包外 166（12 接进图）
 python src/vibe_lens.py --repo ..\soulbridge --trace sqlite # 反查：波及面里带包外脚本
 python src/vibe_lens.py --repo ..\koi --no-analyze --diff out\koi\findings.json   # 和上一次比
 python src/vibe_lens.py --repo ..\koi --no-analyze --history-window 50            # 共变率看多长历史
@@ -154,28 +156,30 @@ python eval/precision.py --repo soulbridge --json                               
 
 ## 基线（带取数时刻，会漂——**引用前先重扫**）
 
-2026-12-07 23:09 扫 koi（HEAD `e76b0ec`）：**137 源文件 / 0 孤儿 / 0 传递死码 / 1 仅测试引用
-（`engine_command.dart`——但见 §下一件 0a：它其实被 `ui/tool/supervisor_smoke.dart` 用着）/
-5 人工克隆簇（一起改 1 + 各自演进 4）+ 1 生成物簇 / 生成物文件 2 个 / 22 板块（职责标注 16/22）/
-结构标识 待处理 **12**（9 板块环 + 1 文件环 + 2 枢纽 `core/failure.dart` 13、`plugin_loader` 10）
-+ 已认领 4 + **空洞认领 1（A4：`koi_client.dart` 扇入已掉到 10 以下）** / verdict **stale** /
+2026-12-07 23:38 扫 koi（HEAD `e76b0ec`）：**137 源文件 / 0 孤儿 / 0 传递死码 / 1 仅脚本引用
+（`engine_command.dart`——`ui/tool/supervisor_smoke.dart` 在用；v0.6.4 起单列这一档）/ 0 仅测试引用 /
+5 人工克隆簇（一起改 2 + 各自演进 3）+ 1 生成物簇 / 生成物文件 2 个 / 22 板块（职责标注 16/22）/
+结构标识 待处理 **3**（1 文件环 + 2 枢纽 `core/failure.dart` 13、`plugin_loader` 10）+ 已认领 4
++ **结构性环 11 条单列**（父子 6 + 组装根接线 5，`rules.structural_cycles`）
++ **空洞认领 1（A4：`koi_client.dart` 扇入已掉到 10 以下）** / verdict **stale** /
 2 条红线 0 违规 / 只读审计 **375 文件指纹** / 包外源文件 **90**：0 个接进图、90 个自成一体 /
-沙盘内嵌 1.5 MB**。**独立眼线**：`dart analyze` 0 条。**健康摘要**：死码 1 · 重复 5 簇（一起改 1 / 各走各的 4）·
-结构 12 处（红线 0 / 环 10 / 枢纽 2）；三个点 = 空转的认领 A4 → `engine_command.dart` 死码 →
+沙盘内嵌 1.5 MB**。**独立眼线**：`dart analyze` 0 条。**健康摘要**：死码 1 · 重复 5 簇（一起改 2 / 各走各的 3）·
+结构 3 处（红线 0 / 环 1 / 枢纽 2）；三个点 = 空转的认领 A4 → `engine_command.dart` 死码 →
 `host_launch.dart` 9 行重复。**能力清单**：4 项（跑过 0 / 装了待接 1 / 没装 3）。
-**12-06 23:46 → 12-07 23:09 的差（124→137 文件、17→22 板块、待处理 6→12、生成物枢纽 46→55）来自
-koi 自己的提交**（另一个会话在改），不是 vibe-lens 改的——本轮没碰判据。
 
-**精确率基线（2026-12-07 23:10，`python eval/precision.py --repo <仓>`）**：koi 18 条开放发现全标完
-→ 死码 0/1、克隆 4/5、环 0/10、枢纽 2/2（**真 6/18**）；soulbridge 9 条 → 0/1、1/3、0/2、3/3
-（**真 4/9**）。标注集在 `eval/labels/koi.json`、`eval/labels/soulbridge.json`（键是发现的稳定身份；
-每条带 why/by/at）。这两个数会随仓变而变，**引用前重跑**；`precision.py` 在标注没跟上时退出码 1。
+**v0.6.3 → v0.6.4 的差（待处理 12→3、环 10→1、死码 仅测试 1→仅脚本 1）是判据改的**（新口径），
+不是 koi 改的；12-06 → 12-07 的 124→137 文件那一段来自 koi 自己的提交。
 
-**TS 狗粮（2026-12-07 23:10，soulbridge，head `cec8fd0`）**：37 源文件（`packages/{core,cli}/src`）/
+**精确率基线（2026-12-07 23:38，`python eval/precision.py --repo <仓>`）**：koi 9 条开放发现全标完
+→ 死码 1/1、克隆 4/5、环 0/1、枢纽 2/2（**真 7/9**）；soulbridge 7 条 → 死码 0/1、克隆 1/3、枢纽 3/3
+（**真 4/7**）。标注集在 `eval/labels/koi.json`、`eval/labels/soulbridge.json`（键是发现的稳定身份；
+每条带 why/by/at）。**引用前重跑**；`precision.py` 在标注没跟上时退出码 1。
+
+**TS 狗粮（2026-12-07 23:38，soulbridge，head `cec8fd0`）**：37 源文件（`packages/{core,cli}/src`）/
 **7 板块**（多出 `scripts` 与 `_scratch`：包外依赖者）/ 1 仅测试引用（`packages/core/src/affect/rules.ts`
 ——只有测试在用，但它是规格的机器可读副本，见标注）/ 3 克隆簇（一起改 0 / 各走各的 1 / 判不了 2）/
-2 个板块环（core/src ↔ affect、core/src ↔ storage）+ **3 个枢纽**（`types.ts` 16、`index.ts` 11、
-`sqlite.ts` 10——后两个是根脚本把它们顶过 10 的阈值）/ 包外 **166**：**12 个接进图**、154 个自成一体 /
+**待处理 3**（3 枢纽：`types.ts` 16、`index.ts` 11、`sqlite.ts` 10）+ **结构性环 2 条**（core/src ↔ affect、
+core/src ↔ storage，都是父子/内核类型共享）/ 包外 **166**：**12 个接进图**、154 个自成一体 /
 只读审计 **263 文件指纹** / `verdict` 未声明（还没立红线）/ 能力清单 5 项（装了待接 2 / 没装 3）。
 
 两个"该谁处理"的活口，新会话可直接接着做（都属于 koi 侧，不是 vibe-lens 的 bug）：

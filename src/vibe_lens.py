@@ -21,7 +21,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # 版本号只在这一处声明：CHANGELOG.md 顶部必须与它一致（self_check 会对账，
 # 防"代码一处、文档一处"的漂移，规则 6/27）。发版时改这里 + CHANGELOG + 打 tag。
-VERSION = "0.6.3"
+VERSION = "0.6.4"
 
 DIRECTIVE_RE = re.compile(r"^\s*(?:import|export|part)\s+['\"]([^'\"]+)['\"]", re.M)
 NAME_RE = re.compile(r"^name:\s*([^\s#]+)", re.M)
@@ -408,7 +408,7 @@ def set_labels(path: Path, repo: Path, items, by: str):
 RULES_DIR = Path(__file__).resolve().parent.parent / "rules"
 HUB_FANIN = 10           # lib 内被 ≥ 这么多文件直接 import 算"枢纽"：要么认领，要么拆
 RULES_VERSION = 1
-SCHEMA_VERSION = 5        # findings.json 的形状版本：agent 要按 id 对齐两次扫描，先得知道形状变没变
+SCHEMA_VERSION = 6        # 形状版本：v6 起死码多一档 script_only（仅脚本引用），板块环多 structural 标记
                           # v5（2026-12-07）：独立眼线统一成一只眼——analyzer_unused / analyzer_error /
                           # analyzer_note 退场，改成 analyzer_off / analyzer_ran / analyzer_findings /
                           # analyzer_errors，per_package[].analyzer 带 status（ok / failed / missing）。
@@ -596,6 +596,38 @@ def _guard_alive(repo, guard):
         return False
 
 
+def cycle_shape(relation, module_files, edges_by_dir, module_out=None):
+    """一条板块环是「结构性」还是「真缠绕」。返回 (structural, 理由)。
+
+    为什么要有这一刀（2026-12-07 评测读数）：koi 10 条开放环全是同一类噪声——判据要能把它们
+    分出来（别占待处理清单），但**不能把真缠绕一起降噪**。两条机械判据：
+      ① 父子板块：一个板块是另一个的子目录。父目录既装着内核/杂项，又装着子板块，
+         子板块 import 父目录里的通用件（failure / types / spacing）就成环——板块粒度问题，
+         不是两个设计模块互相缠绕。
+      ② 组装根接线：某个方向的所有 import 都出自**同一个文件**，且那个文件自己也 import 了
+         ≥3 个板块（它是个组装根，不是"只导出一次"的普通文件），且对面板块有 ≥2 个文件。
+         把接线挪到组装层（或拆出 composition 模块）环就消失。
+    两个文件互引、或一个普通文件只 import 对方一次，都**不算**结构性——那是真缠绕。
+    """
+    if not relation:
+        return False, None
+    if relation.startswith("父子"):
+        return True, ("父子板块：父目录同时装着内核/杂项与子板块，环由板块粒度造成"
+                      "（不是两个设计模块缠绕）")
+    module_out = module_out or {}
+    for (a, b), edges in edges_by_dir.items():
+        srcs = {src for src, _ in edges}
+        if len(srcs) != 1:
+            continue
+        src = next(iter(srcs))
+        if len(module_files.get(b) or ()) < 2 or len(module_out.get(src) or ()) < 3:
+            continue
+        return True, (f"组装根接线：{a} → {b} 的 import 全出自 {src}"
+                      f"（它自己 import 了 {len(module_out[src])} 个板块；{b} 有 {len(module_files[b])} 个文件）"
+                      "；把接线挪到组装层即消失")
+    return False, None
+
+
 def evaluate_rules(rules, modules, nodes, edges, cycles_file, cycles_module, path, repo_name, generated,
                    repo=None):
     """把规则库套到扫描结果上。返回 findings['rules'] + findings['signals']。
@@ -656,12 +688,30 @@ def evaluate_rules(rules, modules, nodes, edges, cycles_file, cycles_module, pat
             return a, False
         return a, True
 
+    # 板块粒度/接线方式 —— 板块环分档要用（判据在 cycle_shape 一处）
+    module_files = defaultdict(set)
+    for n in nodes:
+        module_files[n["module"]].add(n["id"])
+    mod_dir_edges = defaultdict(list)
+    module_out = defaultdict(set)
+    for e in edges:
+        ma, mb = mod_of.get(e["source"]), mod_of.get(e["target"])
+        if ma and mb and ma != mb:
+            mod_dir_edges[(ma, mb)].append((e["source"], e["target"]))
+            module_out[e["source"]].add(mb)
+
     for pair in cycles_module:
         a, live = ack_state("cycle-module", ("cycle-module", tuple(sorted(pair))))
+        members = tuple(sorted(pair))
+        relation = _relation(members[0], members[1])
+        sub = {(x, y): v for (x, y), v in mod_dir_edges.items() if x in members and y in members}
+        structural, structural_why = cycle_shape(relation, module_files, sub, module_out)
         signals.append({"kind": "cycle-module", "pair": list(pair),
                         "acked": live, "why": (a or {}).get("why"), "by": (a or {}).get("by"),
                         "guard": (a or {}).get("guard"),
-                        "guard_alive": _guard_alive(repo, (a or {}).get("guard"))})
+                        "guard_alive": _guard_alive(repo, (a or {}).get("guard")),
+                        "relation": relation,
+                        "structural": structural, "structural_why": structural_why})
     for pair in cycles_file:
         a, live = ack_state("cycle-file", ("cycle-file", tuple(sorted(pair))))
         signals.append({"kind": "cycle-file", "pair": list(pair),
@@ -680,7 +730,7 @@ def evaluate_rules(rules, modules, nodes, edges, cycles_file, cycles_module, pat
                     "why": a.get("why")}
                    for a in acks if ((("hub", a["file"]) if a["kind"] == "hub"
                                       else (a["kind"], tuple(sorted(a["pair"])))) not in used)]
-    open_signals = [s for s in signals if not s["acked"]]
+    open_signals = [s for s in signals if not s["acked"] and not s.get("structural")]
     # 判定四态：违规 / 空转 / 通过 / 未声明。
     # 注意两条不许糊：① 没声明规则（或一条红线都没立、只有认领）→ undeclared，不是通过；
     # ② 红线指向已消失的板块 / 认领的守卫文件没了 → stale，那段保护根本不存在（规则 20）。
@@ -700,7 +750,10 @@ def evaluate_rules(rules, modules, nodes, edges, cycles_file, cycles_module, pat
         "hub_threshold": HUB_FANIN,
         # 生成物枢纽单列：不进"待处理"，但要看得见（不然它们就从报告里消失了，规则 18）
         "hubs_generated": gen_hubs_out,
-        "signals_open": len(open_signals), "signals_acked": len(signals) - len(open_signals),
+        # 结构性环单列：不进"待处理"，但也不许消失（取舍要可见）——理由在 cycle_shape 一处
+        "structural_cycles": [{"pair": s["pair"], "why": s.get("structural_why")}
+                              for s in signals if s.get("structural")],
+        "signals_open": len(open_signals), "signals_acked": sum(1 for s in signals if s["acked"]),
         "guards_broken": broken_guards,
         "verdict": verdict,
     }, signals
@@ -1052,15 +1105,21 @@ def print_trace(tr):
 # "我删一个文件前，想知道有没有测试在字符串里点它的名、哪个脚本按路径找它。"
 # 范围与反向图一致：本包的 lib/ + tool/ + bin/ + test/ + integration_test/（别的包不扫，写进 scope）。
 
-def dead_references(dead_paths, texts):
+def dead_references(dead_paths, texts, resolved=None):
     """{死码候选: {count, items, names}}。items 最多 DEAD_REF_SHOW 条，count 是全部。
     kind：import（真 import 它却没进图，罕见）/ test（测试里点名，附最近那条 test 名）/ name（其余）。
-    名字口径按语言取（Dart 的 class/enum/… 与 TS 的顶层声明），判定不变——这只是"叫什么"。"""
+    名字口径按语言取（Dart 的 class/enum/… 与 TS 的顶层声明），判定不变——这只是"叫什么"。
+
+    resolved（2026-12-07 评测补的口径）：{文件: 它真的解析到的目标集合}。名字口径只认文件名，
+    于是 sourbridge 的 affect/rules.ts 被 `src/index.ts` 里 16 条 `./rules.ts`（**另一个文件**）
+    误配成"这么多人在用"。凡是一行 import 里出现的同名，必须解析结果里真有它，才算点名。"""
     out = {}
+    resolved = resolved or {}
     for rel_path in dead_paths:
         text = texts.get(rel_path) or ""
         det = detector_for(rel_path)
         sym = det.symbol_re if det else SYMBOL_RE
+        stem = rel_path.rsplit("/", 1)[-1].split(".")[0]
         # "名字" = 文件名 + 它定义的符号。文件名带扩展名，避免 "gone" 这种常见词误报。
         names = {rel_path.rsplit("/", 1)[-1]} | set(sym.findall(text))
         pats = [re.compile(r"(?<![A-Za-z0-9_])" + re.escape(n) + r"(?![A-Za-z0-9_])") for n in sorted(names)]
@@ -1076,7 +1135,15 @@ def dead_references(dead_paths, texts):
             start = 0
             for no, line in enumerate(lines, 1):
                 if any(p.search(line) for p in pats):
-                    is_import = bool(other_det and any(True for _s, _ in other_det.imports(line)))
+                    specs = list(other_det.imports(line)) if other_det else []
+                    is_import = bool(specs)
+                    if is_import:
+                        # 同名不同目录：这条 import 瞄准的是另一个文件 → 不算点名
+                        same_name = [sp for sp, _ln in specs
+                                     if sp.rsplit("/", 1)[-1].split(".")[0] == stem]
+                        if same_name and rel_path not in resolved.get(other, ()):
+                            start += len(line) + 1
+                            continue
                     kind = "import" if is_import else ("test" if is_test else "name")
                     tn = None
                     if is_test:
@@ -1359,22 +1426,34 @@ def scan_package(repo, pkg, pkg_name, det, analyze, fileset, owner, registry, hi
     # 测试的 import 也要进图：只被测试引用的文件是"黄色候选"，不是零引用孤儿。
     # （2026-12-03 koi 上抓到的真事故：category_browse_page.dart 只被两个检查脚本 import，
     #   却被报成"零引用孤儿"——根因是测试的 import 从来没有进过图，test_only 永远是 0。）
-    test_seeds = set()
-    for tf in test_roots:
-        text = tf.read_text(encoding="utf-8", errors="replace")
-        for spec, _line in det.imports(text):
-            t = det.resolve(tf, spec, pkg, pkg_name, registry)
-            if t in fileset:
-                test_seeds.add(t)
+    # 脚本（tool/ · bin/ · scripts/）的 import 同样要算**引用者**，但它和测试不是一回事：
+    #   · 2026-12-07 评测标出的缺口：koi 的 engine_command.dart 被 ui/tool/supervisor_smoke.dart
+    #     （S3 自动拉起烟测的驱动）真在用，却只报"仅测试引用"——删了烟测编不过。
+    #   · 脚本是"活代码的弱证据"（它由人/命令行点名运行），所以单列 script_only，不混进 test_only。
+    side_texts = {rel_repo(f, repo): f.read_text(encoding="utf-8", errors="replace")
+                  for f in standalone + test_roots}
+
+    def _seeds(roots):
+        out = set()
+        for tf in roots:
+            for spec, _line in det.imports(side_texts[rel_repo(tf, repo)]):
+                t = det.resolve(tf, spec, pkg, pkg_name, registry)
+                if t in fileset:
+                    out.add(t)
+        return out
+
     prod = bfs(entries, edges) if entries else set()
-    test_reach = bfs(test_seeds, edges) if test_seeds else set()
+    test_reach = bfs(_seeds(test_roots), edges) if test_roots else set()
+    side_reach = bfs(_seeds(standalone), edges) if standalone else set()
 
     rel = lambda p: rel_repo(p, repo)
-    orphans, transitive_dead, test_only = [], [], []
+    orphans, transitive_dead, test_only, script_only = [], [], [], []
     for f in src_files:
         if f in entry_set or f in prod:
             continue
-        if f in test_reach:
+        if f in side_reach:
+            script_only.append(f)    # 脚本到得了：活着，但活在一根命令行里
+        elif f in test_reach:
             test_only.append(f)      # 测试到得了：黄色候选，不是孤儿
         elif not imported_by.get(f):
             orphans.append(f)
@@ -1393,14 +1472,17 @@ def scan_package(repo, pkg, pkg_name, det, analyze, fileset, owner, registry, hi
     # （脚本/测试不在图上，但它们是依赖者——口径不一致就会给出两个不同的波及面）
     ext = set(src_files) | set(standalone) | set(test_roots)
     search_edges = sorted({(rel(a), rel(b)) for a, ts in edges.items() for b in ts})
-    side_texts = {rel(f): f.read_text(encoding="utf-8", errors="replace")
-                  for f in standalone + test_roots}     # 读一次：补边 + 死码点名共用
     for ef in standalone + test_roots:
         text = side_texts[rel(ef)]
         for spec, _line in det.imports(text):
             t = det.resolve(ef, spec, pkg, pkg_name, registry)
             if t in ext and t != ef:
                 search_edges.append((rel(ef), rel(t)))
+    # 已解析的 import 目标（rel → 被导入的 rel 集合）：点名清单用它区分
+    # 「真的 import 了它」和「只是同名」（soulbridge 的 affect/rules.ts 被 src/rules.ts 的 16 条误配过）
+    resolved = {}
+    for _a, _b in search_edges:
+        resolved.setdefault(_a, set()).add(_b)
     test_files = [rel(f) for f in test_roots]
     side_files = [rel(f) for f in standalone]
 
@@ -1409,7 +1491,9 @@ def scan_package(repo, pkg, pkg_name, det, analyze, fileset, owner, registry, hi
         r = rel(f)
         nodes.append({"id": r, "lines": len(src_texts[r].splitlines()), "module": owner[r],
                       "status": ("entry" if f in entry_set else "orphan" if f in orphans
-                                 else "dead" if f in transitive_dead else "testonly" if f in test_only else "ok")})
+                                 else "dead" if f in transitive_dead
+                                 else "scriptonly" if f in script_only
+                                 else "testonly" if f in test_only else "ok")})
     edges_out = [{"source": rel(a), "target": rel(b)} for a, ts in edges.items() for b in ts]
 
     return {
@@ -1418,16 +1502,17 @@ def scan_package(repo, pkg, pkg_name, det, analyze, fileset, owner, registry, hi
                    # 只数本包的文件：prod 会沿跨包边走，用全仓 fileset 求交会把别的包重复计进本包
                    "reachable_from_main": len(prod & set(src_files)),
                    "orphans": len(orphans), "transitive_dead": len(transitive_dead),
-                   "test_only": len(test_only),
+                   "test_only": len(test_only), "script_only": len(script_only),
                    "standalone_scripts": len(standalone)},
         "orphans": [rel(f) for f in orphans],
         "transitive_dead": [{"file": rel(f), "referenced_by": [rel(x) for x in imported_by[f]]}
                             for f in transitive_dead],
         "test_only": [rel(f) for f in test_only],
+        "script_only": [rel(f) for f in script_only],
         # 死码候选的点名清单：删之前先看"名字还活在哪儿"（import 图答不了这个）
-        # 三档都要：零引用孤儿 / 传递死码 / 仅测试引用（后者的点名就是"哪个测试 import 了它"）
-        "dead_references": dead_references([rel(f) for f in orphans + transitive_dead + test_only],
-                                           dict(src_texts, **side_texts)),
+        # 四档都要：零引用孤儿 / 传递死码 / 仅脚本引用 / 仅测试引用（后两者的点名就是"谁 import 了它"）
+        "dead_references": dead_references([rel(f) for f in orphans + transitive_dead + script_only + test_only],
+                                           dict(src_texts, **side_texts), resolved),
         "standalone_scripts": [rel(f) for f in standalone],
         "clones_human": human, "clones_generated_count": len(generated),
         "analyzer": analyzer,
@@ -1443,7 +1528,8 @@ def scan_package(repo, pkg, pkg_name, det, analyze, fileset, owner, registry, hi
 
 # 死码严重程度：数值越大越坏。对比要看"状态变化"，不是"在不在名单里"——
 # 孤儿被接线救活是**改善**，被删掉是**已解决**，两件事不该挤进同一个篮子。
-DEAD_RANK = {"ok": 0, "testonly": 1, "dead": 2, "orphan": 3}
+# 「仅脚本引用」比「仅测试引用」轻一档：脚本是活入口（人/命令行会跑它），测试是候选。
+DEAD_RANK = {"ok": 0, "scriptonly": 1, "testonly": 2, "dead": 3, "orphan": 4}
 
 def _dead_states(f):
     st = {p: "orphan" for p in f.get("orphans") or []}
@@ -1451,6 +1537,8 @@ def _dead_states(f):
         st[d["file"]] = "dead"
     for p in f.get("test_only") or []:
         st[p] = "testonly"
+    for p in f.get("script_only") or []:
+        st[p] = "scriptonly"
     return st
 
 def _cycle_keys(f):
@@ -1843,10 +1931,11 @@ def health_summary(findings):
     orphans = findings.get("orphans") or []
     transitive = findings.get("transitive_dead") or []
     test_only = findings.get("test_only") or []
+    script_only = findings.get("script_only") or []
     clones = findings.get("clones_human") or []
     rules = findings.get("rules") or {}
     signals = findings.get("signals") or []
-    open_signals = [s for s in signals if not s.get("acked")]
+    open_signals = [s for s in signals if not s.get("acked") and not s.get("structural")]
     open_cycles = [s for s in open_signals if str(s.get("kind") or "").startswith("cycle-")]
     open_hubs = [s for s in open_signals if s.get("kind") == "hub"]
     violations = rules.get("violations") or []
@@ -1862,6 +1951,7 @@ def health_summary(findings):
     # 标签也只在这里定义一次——页面/终端只是渲染，不再各写一份中文名。
     dead_parts = [{"key": "orphans", "label": "孤儿", "value": len(orphans)},
                   {"key": "transitive_dead", "label": "传递死码", "value": len(transitive)},
+                  {"key": "script_only", "label": "仅脚本引用", "value": len(script_only)},
                   {"key": "test_only", "label": "仅测试引用", "value": len(test_only)}]
     dup_parts = [{"key": "hot", "label": "一起改", "value": len(hot)},
                  {"key": "cold", "label": "各走各的", "value": len(cold)},
@@ -1933,7 +2023,7 @@ def health_summary(findings):
             "focus": {},
         })
 
-    dead_files = list(orphans) + [d.get("file") for d in transitive] + list(test_only)
+    dead_files = list(orphans) + [d.get("file") for d in transitive] + list(script_only) + list(test_only)
     if dead_files:
         named = [f for f in dead_files if (findings.get("dead_references") or {}).get(f, {}).get("count")]
         detail = "、".join(dead_files[:2]) + (f" 等 {len(dead_files)} 个" if len(dead_files) > 2 else "")
@@ -1942,7 +2032,7 @@ def health_summary(findings):
         cands.append({
             "kind": "dead",
             "title": (f"{len(dead_files)} 个：孤儿 {len(orphans)} / 传递死码 "
-                      f"{len(transitive)} / 仅测试引用 {len(test_only)}"),
+                      f"{len(transitive)} / 仅脚本引用 {len(script_only)} / 仅测试引用 {len(test_only)}"),
             "detail": detail,
             "focus": {"type": "files", "files": dead_files[:HEALTH_FOCUS_CAP]},
         })
@@ -2154,10 +2244,11 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
         "files": sorted(rel(f) for f in list(all_src) + list(outside["files"])),
         "totals": {k: sum(p["totals"][k] for p in packages)
                    for k in ("source_files", "reachable_from_main", "orphans",
-                             "transitive_dead", "test_only", "standalone_scripts")},
+                             "transitive_dead", "test_only", "script_only", "standalone_scripts")},
         "orphans": [o for p in packages for o in p["orphans"]],
         "transitive_dead": [d for p in packages for d in p["transitive_dead"]],
         "test_only": [t for p in packages for t in p["test_only"]],
+        "script_only": [t for p in packages for t in p.get("script_only") or []],
         # 死码候选的点名清单（孤儿 + 传递死码）：删之前先看"名字还活在哪儿"——
         # import 图答不了这个（字符串里点名、脚本按路径调它，都不算 import）
         "dead_references": {k: v for p in packages for k, v in (p.get("dead_references") or {}).items()},
@@ -2276,12 +2367,11 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     for s in signals:
         # 已认领的环不再推荐断点：认领=“这个方向是我们定的”，再推“删那条边”等于自相矛盾
         # （koi 的 agent 明确反馈过：core ↔ rule 已认领，却每轮还推删 rule_adapter 那一行）
-        if s["kind"] in ("cycle-module", "cycle-file") and s["acked"]:
+        if s["kind"] in ("cycle-module", "cycle-file") and (s["acked"] or s.get("structural")):
             s["cut_candidates"] = []
             continue
         if s["kind"] == "cycle-module":
             members = list(s["pair"])
-            s["relation"] = _relation(members[0], members[1])
             cands = []
             # 断点按"方向"给：模块之间的环，断一条文件 import 往往没用（同一个方向常有多条），
             # 所以候选 = 断掉 a→b 这一整条方向，并列出需要动的那几行。
@@ -2446,7 +2536,8 @@ def main():
     t = f["totals"]
     print(f"源文件 {t['source_files']}（{', '.join(f['languages']) or '无'}）"
           f" | main 可达 {t['reachable_from_main']} | 独立脚本 {t['standalone_scripts']}")
-    print(f"孤儿(零引用) {t['orphans']} | 传递死码 {t['transitive_dead']} | 仅测试引用 {t['test_only']}")
+    print(f"孤儿(零引用) {t['orphans']} | 传递死码 {t['transitive_dead']} | "
+          f"仅脚本引用 {t.get('script_only', 0)} | 仅测试引用 {t['test_only']}")
     _refs = {k: v for k, v in (f.get("dead_references") or {}).items() if v.get("count")}
     if _refs:
         print(f"  死码点名 {len(_refs)} 个（名字还活在别处，删之前先看）：")
@@ -2483,6 +2574,8 @@ def main():
               f"句子要能回答「改它会波及谁」，写完带 --label-by 留名")
     rd = f["rules"]
     print(f"结构标识 待处理 {rd['signals_open']} 处 / 已认领 {rd['signals_acked']} 处"
+          + (f" / 结构性环 {len(rd['structural_cycles'])} 条（板块粒度或组装根接线，不计待处理）"
+             if rd["structural_cycles"] else "")
           + (f"，空洞认领 {len(rd['orphan_acks'])} 条（信号已不存在）" if rd["orphan_acks"] else ""))
     if rd["hubs_generated"]:
         # 不进"待处理"但必须看得见：否则读者会以为这几条被漏掉了（规则 18）

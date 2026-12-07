@@ -1,7 +1,7 @@
 {
   "repo": "soulbridge",
   "schema_version": 1,
-  "labeled_at": "2026-12-07T23:10+08:00",
+  "labeled_at": "2026-12-07T23:38+08:00",
   "labeled_by": "lead",
   "note": "标注的是工具的**建议动作**对不对：dead=该删/该接，clone=该抽，cycle=该拆，hub=该认领。标那时 soulbridge HEAD cec8fd0、37 源文件、9 条开放发现。",
   "findings": {
@@ -26,18 +26,6 @@
     "clone|clone-bdbae9416751": {
       "verdict": "false",
       "why": "threads 表同上去重：262-272 是当前 schema，511-520 是 upgradeToV7 迁移的不可变快照。合并会让老库的迁移路径随新 schema 漂移，是数据风险，不是重复。",
-      "by": "lead",
-      "at": "2026-12-07T23:10+08:00"
-    },
-    "cycle|module|packages/core/src↔packages/core/src/affect": {
-      "verdict": "false",
-      "why": "affect 的四个文件（analyze/directives/lexicon/port）都只引 ../types.ts（纯类型域模型，文件头写着 pure types, no dependencies），src/index.ts 这个门面再 export affect。types.ts 被并进 packages/core/src 这个板块，父子于是成环；这是板块粒度，不是缠绕。",
-      "by": "lead",
-      "at": "2026-12-07T23:10+08:00"
-    },
-    "cycle|module|packages/core/src↔packages/core/src/storage": {
-      "verdict": "false",
-      "why": "storage/steering.ts 与 storage/transcript.ts 只引 ../types.ts（同一个纯类型内核），index.ts 门面 export storage 的实现。与 affect 那条同因：内核类型的家被收拢进父板块。",
       "by": "lead",
       "at": "2026-12-07T23:10+08:00"
     },

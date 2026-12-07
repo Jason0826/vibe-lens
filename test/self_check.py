@@ -873,10 +873,15 @@ check("重复数字 = 一起改的真重复 + 各走各的 + 判不了（三档�
       and _hsum("dup") == 1
       and _hparts["dup"].get("unknown") == 1,
       str(_hnum.get("dup")))
-check("结构数字 = 红线违规 + 待处理环 + 待处理枢纽（认领过的不算待处理）",
-      (_hnum.get("risk") or {}).get("value") == 5
-      and _hparts["risk"] == {"redline": 1, "cycle": 3, "hub": 1},
+check("结构数字 = 红线违规 + 待处理环 + 待处理枢纽（认领过的不算、结构性环也不占待处理）",
+      (_hnum.get("risk") or {}).get("value") == 4
+      and _hparts["risk"] == {"redline": 1, "cycle": 2, "hub": 1},
       str(_hnum.get("risk")))
+check("结构性环单列在 rules.structural_cycles（父子板块的环不占待处理，但也不许消失）",
+      [c["pair"] for c in (f_hh.get("rules") or {}).get("structural_cycles") or []] == [["lib", "lib/c"]]
+      and all(s.get("structural") or s["kind"] != "cycle-module" or s["pair"] == ["lib/a", "lib/b"]
+              for s in f_hh["signals"]),
+      str((f_hh.get("rules") or {}).get("structural_cycles")))
 _htop = HE.get("top") or []
 check("最该看的点最多三个，且最急的是「自己立下的红线被踩」",
       len(_htop) == 3 and bool(_htop) and _htop[0].get("kind") == "redline",
@@ -1357,6 +1362,79 @@ if PREC_PATH.is_file():
     except ValueError:
         broken_ok = True
     check("坏标注文件必须抛（不当成没标注）", broken_ok)
+
+# ---- 死码口径修正（评测第二半标出来的两处缺口）----
+# ① koi 的 engine_command.dart 被报「仅测试引用」，可 ui/tool/supervisor_smoke.dart 真在用
+#    （脚本不是产品入口，但它是活代码——删了烟测就编不过）；
+# ② soulbridge 的 affect/rules.ts 被 16 条 `./rules.ts`（另一个目录里的文件）误配成"这么多人在用"。
+# 两处都是"口径"错，不是"判据"错：改口径也要先看见红。
+def _deadfix_repo():
+    root = Path(tempfile.mkdtemp()) / "deadfix"
+    (root / "lib" / "x").mkdir(parents=True)
+    (root / "tool").mkdir()
+    (root / "test").mkdir()
+    (root / "pubspec.yaml").write_text("name: deadfix\n", encoding="utf-8")
+    files = {
+        "lib/main.dart": "import 'rules.dart';\nimport 'shared.dart';\nvoid main() { shared(); }\n",
+        "lib/rules.dart": "String rules() => 'r';\n",
+        "lib/shared.dart": "String shared() => 's';\n",
+        "lib/x/rules.dart": "String xrules() => 'xr';\n",
+        "lib/only_script.dart": "String onlyScript() => 'os';\n",
+        "tool/runner.dart": "import '../lib/only_script.dart';\nvoid main() { onlyScript(); }\n",
+        "test/x_rules_test.dart": "import '../lib/x/rules.dart';\nvoid main() { xrules(); }\n",
+    }
+    for rel, text in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+    return root
+
+_df = vibe_lens.scan(_deadfix_repo(), Path(tempfile.mkdtemp()) / "dfout", analyze=False,
+                     labels_path=Path(tempfile.mkdtemp()) / "dl.json",
+                     rules_path=Path(tempfile.mkdtemp()) / "dr.json")
+check("只被脚本 import 的库文件单列成「仅脚本引用」，不再算孤儿",
+      _df.get("script_only") == ["lib/only_script.dart"] and _df["orphans"] == []
+      and _df["totals"].get("script_only") == 1,
+      f"script_only={_df.get('script_only')} orphans={_df['orphans']} totals={_df['totals']}")
+check("只被测试 import 的仍算「仅测试引用」（两档不许混）",
+      _df["test_only"] == ["lib/x/rules.dart"], str(_df["test_only"]))
+_dfref = (_df.get("dead_references") or {}).get("lib/x/rules.dart") or {}
+_dfhit = {h["file"] for h in _dfref.get("items") or []}
+check("同名不同目录的 import 不再算点名（lib/main.dart 那行 ./rules.dart 指的是另一个文件）",
+      "lib/main.dart" not in _dfhit, str(_dfhit))
+check("真引用不许被一起过滤掉（测试文件里那句点名还在）",
+      "test/x_rules_test.dart" in _dfhit, str(_dfhit))
+_dfdead = _df["health"]["numbers"][0]
+_dfparts = {p["key"]: p["value"] for p in _dfdead["parts"]}
+check("健康摘要多一档「仅脚本引用」，且总数 = 各分量之和",
+      _dfparts.get("script_only") == 1 and _dfparts.get("test_only") == 1
+      and _dfdead["value"] == sum(_dfparts.values()),
+      str(_dfparts))
+
+# ---- 板块环分档（结构性 vs 真缠绕）----
+# 评测读数：koi 10 条开放环全是「父板块当杂项桶 / 内核与组装根同住一个目录 / 页面互跳」。
+# 判据要能把"结构性环"分出来（不让它占待处理清单），但不能把真缠绕一起降噪——两边都要钉住。
+if hasattr(vibe_lens, "cycle_shape"):
+    _mf = {"a": {"a/x.dart"}, "b": {"b/p.dart", "b/q.dart"}, "c": {"c/z.dart"}}
+    _e_parent = {("a", "b"): [("a/x.dart", "b/p.dart")], ("b", "a"): [("b/p.dart", "a/x.dart")]}
+    _st1 = vibe_lens.cycle_shape("父子（b 在 a 下）", _mf, _e_parent)
+    check("父子板块的环算结构性（父目录同时装内核与子板块，环由板块粒度造成）",
+          _st1[0] is True and _st1[1], str(_st1))
+    _e_wire = {("a", "b"): [("a/x.dart", "b/p.dart")],
+               ("b", "a"): [("b/p.dart", "a/x.dart"), ("b/q.dart", "a/x.dart")]}
+    _mo = {"a/x.dart": {"b", "c", "d"}}
+    _st2 = vibe_lens.cycle_shape("不同分支", dict(_mf, d={"d/w.dart"}), _e_wire, _mo)
+    check("组装根接线的环算结构性（那个文件自己 import 了 3 个板块，接线挪走就消失）",
+          _st2[0] is True and "组装根" in (_st2[1] or ""), str(_st2))
+    _st2b = vibe_lens.cycle_shape("不同分支", dict(_mf, d={"d/w.dart"}), _e_wire, {"a/x.dart": {"b"}})
+    check("普通文件只 import 对方一次的环不算结构性（那是真缠绕，环要给断点）",
+          _st2b[0] is False, str(_st2b))
+    _e_peer = {("a", "c"): [("a/x.dart", "c/z.dart")], ("c", "a"): [("c/z.dart", "a/x.dart")]}
+    _st3 = vibe_lens.cycle_shape("不同分支", _mf, _e_peer)
+    check("两边各只有一个文件的互引不算结构性（两文件互引是真缠绕，不许降噪）",
+          _st3[0] is False, str(_st3))
+else:
+    check("板块环分档函数存在（cycle_shape）", False, "还没写")
 
 print("=" * 40)
 if failures:

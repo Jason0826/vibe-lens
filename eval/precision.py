@@ -48,7 +48,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 KINDS = ("dead", "clone", "cycle", "hub")
 CLAIMS = {
-    "dead": "产品代码里没人引用它（该删，或者该接上）",
+    "dead": "产品代码里没人引用它（只剩脚本或测试在用；建议删，或者接上）",
     "clone": "这几段逐行近乎相同（该抽，或者确认各走各的）",
     "cycle": "这些板块/文件互相 import 成环（该拆）",
     "hub": "扇入 ≥ 阈值，是被很多地方依赖的公共入口",
@@ -72,12 +72,16 @@ def collect(findings):
     """从 findings 里收**开放**发现：已认领的不算（认领过的事不再要人判）。"""
     items = {}
     acked = set()
+    structural = set()
     for sig in findings.get("signals") or []:
         if sig.get("acked"):
             acked.add(_signal_key(sig))
+        if sig.get("structural"):
+            structural.add(_signal_key(sig))
 
     def put(kind, key, label):
-        if key in acked or not key or key.endswith("|"):
+        # 不认识 / 已认领 / 结构性（板块粒度或组装根接线，不算待处理）都不是"要人判"的发现
+        if key in acked or key in structural or not key or key.endswith("|"):
             return
         items.setdefault(key, {"kind": kind, "key": key, "label": label})
 
@@ -88,6 +92,9 @@ def collect(findings):
         put("dead", f"dead|{path}", f"{path}（被 {', '.join(d.get('referenced_by') or [])} 引用）")
     for path in findings.get("test_only") or []:
         put("dead", f"dead|{path}", f"{path}（只有测试引用）")
+    # v6 起死码多一档：只被脚本（tool/ · bin/ · scripts/）引用——脚本是活入口，仍是"要不要删"的候选
+    for path in findings.get("script_only") or []:
+        put("dead", f"dead|{path}", f"{path}（只有脚本引用）")
 
     for c in findings.get("clones_human") or []:
         members = c.get("members") or []

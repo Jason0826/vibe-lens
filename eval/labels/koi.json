@@ -1,15 +1,15 @@
 {
   "repo": "koi",
   "schema_version": 1,
-  "labeled_at": "2026-12-07T23:10+08:00",
+  "labeled_at": "2026-12-07T23:38+08:00",
   "labeled_by": "lead",
   "note": "标注的是工具的**建议动作**对不对（不是数字算得对不对）：dead=该删/该接，clone=该抽，cycle=该拆，hub=该认领。标那时 koi HEAD e76b0ec、137 源文件、18 条开放发现。",
   "findings": {
     "dead|ui/lib/src/engine/engine_command.dart": {
-      "verdict": "false",
-      "why": "ui/tool/supervisor_smoke.dart（@tool koi-supervisor-smoke，S3 自动拉起烟测的驱动）import 它并零参调用 resolveEngineCommand；工具只把 test/ 当引用者、side 脚本（tool/、scripts/）不算，于是它被报成「仅测试引用」。删了 S3 烟测就编不过。建议的动作（删/接）在这里是错的——要修的是引用者口径。",
+      "verdict": "true",
+      "why": "口径修好后（v0.6.4：脚本的 import 也算引用者）它单列成「仅脚本引用」——主张成立：产品代码里确实没人用它，ui/tool/supervisor_smoke.dart（@tool koi-supervisor-smoke）在用它。建议也对：别删，先看那个烟测；要退场就连烟测一起退。修口径前这条是假（报成「仅测试引用」）。",
       "by": "lead",
-      "at": "2026-12-07T23:10+08:00"
+      "at": "2026-12-07T23:38+08:00"
     },
     "clone|clone-27a902401e62": {
       "verdict": "true",
@@ -38,60 +38,6 @@
     "clone|clone-08c067709070": {
       "verdict": "true",
       "why": "local_stack 里三处 _engine?.reload(...) 的 7 个具名参数完全相同（live 506-514、rule 592-600、emby 666-674）。抽一个 _reloadEngine() 即可；共变率 0.0 说明三份各自改过，正是漏改的风险点。",
-      "by": "lead",
-      "at": "2026-12-07T23:10+08:00"
-    },
-    "cycle|module|ui/lib/src↔ui/lib/src/playback/backend": {
-      "verdict": "false",
-      "why": "父板块是杂项桶：指向父板块的那条边是 backend/play_url_resolver.dart 用 client/koi_client（文件头写明这是 P4 的一道缝：后端只拿代理地址），反向边是 app_controller 知道「有哪些后端」（后端菜单）。client/ 被并进了父板块，父子才成环；两条边都是设计，拆哪条都要把职责塞错层。",
-      "by": "lead",
-      "at": "2026-12-07T23:10+08:00"
-    },
-    "cycle|module|ui/lib/src↔ui/lib/src/ui": {
-      "verdict": "false",
-      "why": "壳引用 ui/ 的两个视图（app_shell 当然知道自己的页面），ui/host_ui_dialog 用 client/koi_client 跟引擎说话；client/ 与 ui/ 都被收拢进父板块，父子于是成环。不是该拆的缠绕。",
-      "by": "lead",
-      "at": "2026-12-07T23:10+08:00"
-    },
-    "cycle|module|ui/lib/src↔ui/lib/src/widgets": {
-      "verdict": "false",
-      "why": "widgets/koi_top_bar 引 theme/koi_spacing（主题常量），壳引顶栏；theme/ 被收拢进父板块，圈就闭合了。环来自板块粒度，不是两个设计模块互相依赖。",
-      "by": "lead",
-      "at": "2026-12-07T23:10+08:00"
-    },
-    "cycle|module|ui/lib/src/capabilities/drive-quark↔ui/lib/src/core": {
-      "verdict": "false",
-      "why": "quark_drive 用 core/range_bounding（内核工具），core/local_stack 装配 drive-quark 的 client（组装根接线）。两条边的方向都对；要改的是把「组装根」从 core 里分出来（板块归属），不是拆依赖。",
-      "by": "lead",
-      "at": "2026-12-07T23:10+08:00"
-    },
-    "cycle|module|ui/lib/src/core↔ui/lib/src/core/drive": {
-      "verdict": "false",
-      "why": "core 侧 6 条全是 local_engine/local_stack（组装根）引 drive 的实现；drive/link_probe 只引 core/stream/play_gateway（内核出口）。内核与组装根同住 core/，环是板块粒度造成的。",
-      "by": "lead",
-      "at": "2026-12-07T23:10+08:00"
-    },
-    "cycle|module|ui/lib/src/core↔ui/lib/src/core/ports": {
-      "verdict": "false",
-      "why": "ports/source_runtime 引的是 core 的通用件（failure、pipeline_trace）——failure.dart 头注释写明它单列就是为了「任何想抛死因的模块只依赖这一个通用件」；core 侧引 ports 的是组装根。依赖方向本来是对的。",
-      "by": "lead",
-      "at": "2026-12-07T23:10+08:00"
-    },
-    "cycle|module|ui/lib/src/core↔ui/lib/src/runtimes/csp": {
-      "verdict": "false",
-      "why": "csp 适配器引 core/failure、core/pipeline_trace、core/template（三件都是通用件），local_stack 引 csp_runtime（组装）。同「内核 + 组装根」一类，不该按拆依赖处理。",
-      "by": "lead",
-      "at": "2026-12-07T23:10+08:00"
-    },
-    "cycle|module|ui/lib/src/core↔ui/lib/src/runtimes/emby": {
-      "verdict": "false",
-      "why": "emby 适配器引 core/failure、core/media_kind、core/pipeline_trace（通用件），local_stack 引 emby_runtime/source（组装）。同上一类。",
-      "by": "lead",
-      "at": "2026-12-07T23:10+08:00"
-    },
-    "cycle|module|ui/lib/src/core↔ui/lib/src/runtimes/maccms": {
-      "verdict": "false",
-      "why": "maccms 适配器引 core/template/catvod_template、pipeline_trace、failure（通用件），local_stack 引 maccms_adapter（组装）。同上一类。",
       "by": "lead",
       "at": "2026-12-07T23:10+08:00"
     },
