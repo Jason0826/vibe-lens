@@ -246,6 +246,28 @@ check("TS 眼线：超时 = 说「超时」，不冒充「通过」",
       str(f_slow.get("analyzer_errors")))
 check("独立眼线的旧名字退场（analyzer_unused / analyzer_note 不是换个地方接着用）",
       "analyzer_unused" not in f_bad and "analyzer_note" not in f_bad)
+
+# ---- 能力清单（2026-12-07 用户拍板：成熟工具不进包，做成"你装了我才用"；没装就报缺哪块） ----
+# 为什么单列一份：用户要能一眼看出"哪些检查现在没上岗、装上就能补"，而不是面对一个"0 条"猜。
+_cap = {c["key"]: c for c in (f_ts.get("capabilities") or [])}
+check("能力清单：每项都有 status 与说明（空着不算）",
+      _cap and all(c.get("label") and c.get("status") and c.get("hint") is not None for c in _cap.values()),
+      str(sorted(_cap)))
+check("能力清单：没装的工具如实说 missing 并给装法（不许说成「跑了 0 条」）",
+      (_cap.get("security.secrets") or {}).get("status") == "missing"
+      and len((_cap.get("security.secrets") or {}).get("hint") or "") > 0,
+      str(_cap.get("security.secrets")))
+_f_inst = vibe_lens.scan(_eye / "bad", Path(tempfile.mkdtemp()) / "o", analyze=False,
+                         labels_path=Path(tempfile.mkdtemp()) / "l.json",
+                         rules_path=Path(tempfile.mkdtemp()) / "r.json")
+_inst = {c["key"]: c for c in (_f_inst.get("capabilities") or [])}
+check("能力清单：工具装了但没跑 → installed（不许说 ran）",
+      (_inst.get("logic.types") or {}).get("status") == "installed", str(_inst.get("logic.types")))
+_cap_bad = {c["key"]: c for c in (f_bad.get("capabilities") or [])}
+check("能力清单：跑过类型检查 → ran，且与独立眼线状态对得上",
+      (_cap_bad.get("logic.types") or {}).get("status") == "ran"
+      and f_bad.get("analyzer_ran") is True,
+      f"cap={_cap_bad.get('logic.types')} ran={f_bad.get('analyzer_ran')}")
 check("TS 包外：边真的接上了（scripts/inspect.ts → packages/app/src/index.ts）",
       ("scripts/inspect.ts", "packages/app/src/index.ts") in _ts_edges)
 check("TS 包外：不当死码、不进包内文件数（只算依赖者，不判它自己的死活）",

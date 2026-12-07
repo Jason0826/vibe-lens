@@ -21,7 +21,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # 版本号只在这一处声明：CHANGELOG.md 顶部必须与它一致（self_check 会对账，
 # 防"代码一处、文档一处"的漂移，规则 6/27）。发版时改这里 + CHANGELOG + 打 tag。
-VERSION = "0.6.1"
+VERSION = "0.6.2"
 
 DIRECTIVE_RE = re.compile(r"^\s*(?:import|export|part)\s+['\"]([^'\"]+)['\"]", re.M)
 NAME_RE = re.compile(r"^name:\s*([^\s#]+)", re.M)
@@ -1188,6 +1188,63 @@ def find_clones(files, rel):
 TS_ANALYZE_TIMEOUT = 120   # 秒：tsc 全量类型检查慢，但必须有个上限（超时要如实说"超时"）
 TS_DIAG_RE = re.compile(r"^(.*?)\((\d+),(\d+)\): (error|warning) (TS\d+): (.*)$")
 
+# ---------- 能力清单：成熟工具不进包，做成"你装了我才用" ----------
+# 2026-12-07 用户拍板：第三方检查器（semgrep / gitleaks / eslint / npm audit…）**不随包分发**，
+# 用户自己装。本工具只做三件事：探测有没有（不联网、不 npx）、有就跑、**没有就报缺哪一块**。
+# status 三种：ran（这一轮跑过）/ installed（装了但没接入执行）/ missing（没装，带装法）。
+EYE_CATALOG = (
+    {"key": "logic.types", "label": "类型错误", "langs": ("dart", "ts"),
+     "tool": "dart analyze / tsc --noEmit", "probe": ("dart", "tsc"),
+     "hint": "Dart 装 dart SDK；TS 在仓里 npm i -D typescript"},
+    {"key": "logic.smells", "label": "逻辑味道（吞异常 / 空 catch / 相等比较）", "langs": ("dart", "ts"),
+     "tool": "semgrep", "probe": ("semgrep",),
+     "hint": "pip install semgrep（规则包另装；本工具只负责调用，不联网拉规则）"},
+    {"key": "security.secrets", "label": "硬编码密钥 / 凭据", "langs": ("dart", "ts"),
+     "tool": "gitleaks", "probe": ("gitleaks",),
+     "hint": "装 gitleaks（官方 release 单文件；只读扫描）"},
+    {"key": "security.sast", "label": "危险 API / 注入类问题", "langs": ("dart", "ts"),
+     "tool": "semgrep", "probe": ("semgrep",),
+     "hint": "pip install semgrep"},
+    {"key": "deps.vuln", "label": "依赖漏洞", "langs": ("ts",),
+     "tool": "npm audit", "probe": ("npm",),
+     "hint": "npm 自带；本工具只读 package-lock.json 跑 audit --json"},
+)
+
+
+def capability_report(repo: Path, pkg_defs, langs, analyzer_ran: bool, found_count: int):
+    """能力清单：哪些检查现在能上岗、哪些装了没接、哪些根本没装（带装法）。
+    它不产生新判定，只回答"这份报告盖住了哪几块"——缺哪块必须写在脸上（规则 20）。"""
+    langs = set(langs)
+    has = {
+        "dart": shutil.which("dart") is not None,
+        "tsc": any(c.is_file() for c in
+                   [p / "node_modules" / "typescript" / "bin" / "tsc"
+                    for p, _, d in pkg_defs if d.lang == "ts"]
+                   + [repo / "node_modules" / "typescript" / "bin" / "tsc"]),
+        "semgrep": shutil.which("semgrep") is not None,
+        "gitleaks": shutil.which("gitleaks") is not None,
+        "npm": shutil.which("npm") is not None,
+    }
+    out = []
+    for spec in EYE_CATALOG:
+        if not (langs & set(spec["langs"])):
+            continue
+        probe_ok = any(has.get(p) for p in spec["probe"])
+        if spec["key"] == "deps.vuln":       # 还要有依赖清单才跑得动
+            probe_ok = probe_ok and ((repo / "package-lock.json").is_file()
+                                     or (repo / "package.json").is_file())
+        if spec["key"] == "logic.types":
+            status = "ran" if analyzer_ran else ("installed" if probe_ok else "missing")
+            detail = (f"这一轮跑了，{found_count} 条（明细见独立眼线）" if analyzer_ran
+                      else "装了工具但这一轮没跑（--no-analyze 或没有可分析的项目文件）"
+                      if probe_ok else spec["hint"])
+        else:
+            status = "installed" if probe_ok else "missing"
+            detail = "装了，但执行还没接上（下一刀接）" if probe_ok else spec["hint"]
+        out.append({"key": spec["key"], "label": spec["label"], "tool": spec["tool"],
+                    "status": status, "detail": detail, "hint": spec["hint"]})
+    return out
+
 def eye_result(tool, got):
     """把一只眼的返回收成统一形状（三种状态 + 明细 + 为什么）。"""
     findings, status, detail = got
@@ -1989,6 +2046,12 @@ def health_summary(findings):
         notes.append(f"包外 {out['total']} 个源文件：{out.get('connected', 0)} 个接进了图"
                      f"（只回答「谁依赖它」，不判死活）；{out.get('unconnected', 0)} 个"
                      f"不依赖本仓产品代码，未接线")
+    miss = [c for c in findings.get("capabilities") or [] if c.get("status") == "missing"]
+    if miss:
+        names = "、".join(c["label"] for c in miss[:3])
+        more = f" 等 {len(miss)} 项" if len(miss) > 3 else ""
+        notes.append(f"{len(miss)} 项检查没上岗（{names}{more}）——装工具就能补，"
+                     f"不是「查过没问题」")
     stats = findings.get("scan_stats") or {}
     if stats and stats.get("read_only_verified") is False:
         notes.append(f"⚠ 只读审计异常：目标仓被改动 {stats.get('target_writes')} 处")
@@ -2125,6 +2188,10 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
                    "脚本多半由命令行点名，没有 import 它是正常的",
         },
     }
+    # 能力清单：不产生判定，只回答"这份报告盖住了哪几块、缺的怎么补"（工具不进包，用户自己装）
+    findings["capabilities"] = capability_report(
+        repo, pkg_defs, findings["languages"], findings["analyzer_ran"],
+        len(findings["analyzer_findings"]))
     all_nodes = [n for p in packages for n in p["graph"]["nodes"]] + outside_nodes
     mods = {}
     for n in all_nodes:
@@ -2455,6 +2522,16 @@ def main():
               f"（已接进图，只算依赖者、不判死活）"
               + (f"；{_out['unconnected']} 个自成一体（改了产品代码也波及不到，未接线）"
                  if _out.get("unconnected") else ""))
+    _caps = f.get("capabilities") or []
+    if _caps:
+        ran = [c for c in _caps if c["status"] == "ran"]
+        inst = [c for c in _caps if c["status"] == "installed"]
+        miss = [c for c in _caps if c["status"] == "missing"]
+        print(f"能力清单 {len(_caps)} 项：跑过 {len(ran)} / 装了待接 {len(inst)} / 没装 {len(miss)}")
+        for c in inst:
+            print(f"  · {c['label']}：{c['tool']} 已装（{c['detail']}）")
+        for c in miss:
+            print(f"  · 缺「{c['label']}」——{c['tool']} 没装：{c['hint']}")
     if f.get("diff"):
         print_diff(f["diff"])
     print(f"输出 -> {out_dir}")
