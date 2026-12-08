@@ -1859,6 +1859,76 @@ _stable = ("schema_version", "snapshot", "repo", "languages", "files", "totals",
 _missing = [k for k in _stable if k not in _key_f]
 check("findings 的机器接口契约：10 个稳定键一个都不少", _missing == [], str(_missing))
 
+# ---- 修复单（#7）：findings → 给 agent 的处方（独立产物，不进判定）----
+# 设计稿 docs/design/fix-tickets.md：五段一张单（id/kind/where/why/done）、不写代码、不排总分。
+_tk_out = _dtmp() / "tk"
+_tk = vibe_lens.scan(ROOT / "testdata" / "fixture", _tk_out, analyze=False,
+                     labels_path=_dtmp() / "tkl.json", rules_path=_dtmp() / "tkr.json")
+_tk_doc = json.loads((_tk_out / "tickets.json").read_text(encoding="utf-8"))
+_tks = _tk_doc.get("tickets") or []
+check("修复单落成独立产物：schema_version + 有单子 + md 也写了",
+      _tk_doc.get("schema_version") == 1 and len(_tks) > 0
+      and (_tk_out / "tickets.md").is_file(),
+      f'count={len(_tks)} keys={list(_tk_doc)}')
+_fields_ok = all(all(t.get(k) for k in ("id", "kind", "where", "why", "done")) for t in _tks)
+check("一张单五段齐全（id/kind/where/why/done，done 不许空）", _fields_ok,
+      str([sorted(t) for t in _tks[:1]]))
+# where 必须能回源：dead/clone/hub 是文件，cycle 是两个成员
+_where_ok = True
+for t in _tks:
+    if t["kind"] in ("cycle", "clone"):
+        sides = []
+        for s in str(t["where"]).split("↔"):
+            s = s.strip()
+            head, _, tail = s.rpartition(":")
+            sides.append(head if tail.isdigit() else s)
+        _where_ok = _where_ok and all((ROOT / "testdata" / "fixture" / s).exists() or
+                                      (ROOT / "testdata" / "fixture" / s).is_dir() for s in sides if s)
+    else:
+        _where_ok = _where_ok and (ROOT / "testdata" / "fixture" / t["where"]).exists()
+check("每张单的 where 都能回源到真文件（不是编的路径）", _where_ok, str(_tks[:2]))
+# id 必须对得回 findings 的稳定身份
+_dead_ids = set(_tk.get("orphans") or []) | set(_tk.get("test_only") or []) | set(_tk.get("script_only") or [])
+_dead_ids |= {d["file"] for d in _tk.get("transitive_dead") or []}
+_clone_ids = {c["id"] for c in _tk.get("clones_human") or []}
+_hub_files = {s["file"] for s in _tk.get("signals") or [] if s.get("kind") == "hub" and not s.get("acked")}
+_cyc_keys = {tuple(sorted(s.get("pair") or [])) for s in _tk.get("signals") or []
+             if str(s.get("kind", "")).startswith("cycle") and not s.get("acked") and not s.get("structural")}
+_unknown = []
+for t in _tks:
+    i = t["id"]
+    if i.startswith("dead|"):
+        ok = i.split("|", 1)[1] in _dead_ids
+    elif i.startswith("clone|"):
+        ok = i.split("|", 1)[1] in _clone_ids
+    elif i.startswith("hub|"):
+        ok = i.split("|", 1)[1] in _hub_files
+    elif i.startswith("cycle|"):
+        parts = i.split("|")
+        ok = tuple(sorted(parts[2:])) in _cyc_keys
+    else:
+        ok = True       # redline 目前夹具里没有；有红线时另测
+    if not ok:
+        _unknown.append(i)
+check("修复单的 id 全部对得回 findings 的稳定身份（不新造身份）", _unknown == [], str(_unknown))
+
+_tk_clean = _dtmp() / "tkclean_repo"
+(_tk_clean / "lib").mkdir(parents=True)
+(_tk_clean / "pubspec.yaml").write_text("name: tkclean\n", encoding="utf-8")
+(_tk_clean / "lib" / "main.dart").write_text("import 'helper.dart';\nvoid main() { h(); }\n", encoding="utf-8")
+(_tk_clean / "lib" / "helper.dart").write_text("void h() {}\n", encoding="utf-8")
+_tk_out2 = _dtmp() / "tkclean"
+_tk_clean_scan = vibe_lens.scan(_tk_clean, _tk_out2, analyze=False,
+                                labels_path=_dtmp() / "tl.json", rules_path=_dtmp() / "tr.json")
+_tk_doc2 = json.loads((_tk_out2 / "tickets.json").read_text(encoding="utf-8"))
+check("干净仓产出零张单（不硬凑），文件仍然写出",
+      _tk_doc2.get("tickets") == [] and (_tk_out2 / "tickets.md").is_file(),
+      str(_tk_doc2.get("tickets")))
+check("修复单不进判定：findings 里只有指针（count/file），没有 tickets 内容",
+      isinstance(_tk.get("_tickets"), dict) and _tk["_tickets"].get("count") == len(_tks)
+      and _tk["_tickets"].get("file") == "tickets.json" and "tickets" not in _tk,
+      str(_tk.get("_tickets")))
+
 print("=" * 40)
 if failures:
     print(f"SELF-CHECK FAIL：{len(failures)} 项不过 -> {failures}")

@@ -1,6 +1,6 @@
 # state.md — vibe-lens 接手须知
 
-> 最后核对：2026-12-08 17:15 · **v0.6.9**（机器接口 #10 落地：`--mcp` 三个只读工具；自检 218 项）
+> 最后核对：2026-12-08 17:35 · **v0.6.10**（修复单 #7 落地：`out/<repo>/tickets.json` + `tickets.md`，五段一张单；自检 224 项）
 
 ## 新会话怎么开工（先读这三段，其余按需）
 
@@ -23,11 +23,17 @@
 
 ## 现在到哪了
 
+**v0.6.10（2026-12-08 17:35）· 修复单（#7）落地**：`out/<repo>/tickets.json` + `tickets.md`——
+一张单五段（`id` / `kind` / `where` / `why` / `done`），id 复用发现的稳定身份，`done` 按设计稿的表
+分类写（死码"接上或删掉"、克隆按共变率分"该抽/别硬抽"、环给最小断点、枢纽"认领或拆分"、红线"改方向"）。
+**独立产物、不进判定**（findings 里只有 `_tickets: {count, file}` 指针）；干净仓产零张单。
+实测 koi（17:28，HEAD `809e746f`）：**10 张**（1 仅脚本 + 6 克隆 + 1 文件环 + 2 枢纽）。自检 218 → **224 项**。
+
 **v0.6.9（2026-12-08 17:1x）· 机器接口（#10）落地**：`--mcp` 以 MCP 服务器跑在 stdin/stdout，
 三个只读工具 `vibe_lens_health` / `vibe_lens_trace` / `vibe_lens_diff`；参数显式 schema（`repo` 必填）、
 未注册工具与坏 JSON 都有明确错误且服务器不退出；**扫描的 stdout 全部改道 stderr**（协议通道混一个字节就废）。
 按 [docs/design/machine-interface.md](../docs/design/machine-interface.md) 的三条不可逆决定实现，设计稿已标"已实现"。
-自检 210 → **218 项**；实测 koi（16:47）：health 146 文件 / trace("play") 5 命中 / diff 走通改动体检。
+自检 210 → **224 项**；实测 koi（16:47）：health 146 文件 / trace("play") 5 命中 / diff 走通改动体检。
 
 **v0.6.8（2026-12-08）· 语法门结果落盘**（另一条工作线收的尾）：`_gate` 从内存进 `findings.json`，
 检的就是发出去的那一页；自检 209 → 210 项。
@@ -183,17 +189,17 @@ tag `v0.1.1`。
    b. **testdata 夹具会被自审当成产品代码扫进来**：排除是产品规则，要做就得带"跳过了哪些目录"的报数，
       否则是静默少一块。
    c. `dead_references` 只扫本包；**CI 没接**（要先在 docker/act 干跑一次）。
-5. 候选池下一件：**#10 机器接口已实现（v0.6.9）**；九篇设计里还剩 **#7 修复工作单 / #2 token 克隆 /
-   #8 时间线与热点 / #9 运行时透视 / #12 二维降噪 / #11 watch / #13 发布工程 / #14 建议层** 没实现。
-   按池序下一件是 **#7 修复工作单**（设计稿已定：独立产物、五段一张单、不写代码）；
+5. 候选池下一件：**#10 机器接口已完成（v0.6.9）· #7 修复单已完成（v0.6.10）**；九篇设计里还剩
+   **#2 token 克隆 / #8 时间线与热点 / #9 运行时透视 / #12 二维降噪 / #11 watch / #13 发布工程 / #14 建议层**。
+   按池序下一件是 **#2 token 级克隆**（设计稿已定：独立 kind、默认只报数不劝修、白名单要带理由）；
    实现时把设计稿"验收线"抄成自检断言，并把那一篇标"已实现（vX.Y.Z）"。
 
 ## 判据与命令
 
 ```powershell
-python src/vibe_lens.py --version      # vibe-lens 0.6.9（版本号只在代码里声明一次）
+python src/vibe_lens.py --version      # vibe-lens 0.6.10（版本号只在代码里声明一次）
 python -m compileall -q src test       # 语法
-python test/self_check.py              # 218 项 / 13–20 秒（含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 假 tsc / 假眼线 / Python 夹具）
+python test/self_check.py              # 224 项 / 13–20 秒（含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 假 tsc / 假眼线 / Python 夹具）
 python test/mutate_check.py            # 7 变异必须全红（活的判据看守，约 105–270 秒随负载）
 python src/vibe_lens.py --repo .                          # 自审（产物进 out/vibe-lens/，标注/规则用自己的家）
 python src/vibe_lens.py --repo . --diff out\vibe-lens\findings.json   # 自审 + 改动体检（这次动了什么）
@@ -243,6 +249,12 @@ gitleaks **0 条**（139 个文件）；dart analyze **0 条**；npm audit 不�
 core/src ↔ storage，都是父子/内核类型共享）/ 包外 **166**：**12 个接进图**、154 个自成一体 /
 只读审计 **263 文件指纹** / `verdict` 未声明（还没立红线）。
 **眼线**：tsc **0 条**、gitleaks **0 条**（37 个文件）、npm audit（`--eyes-net`）**0 条**、semgrep 缺规则配置。
+
+**修复单实测（2026-12-08 17:28，`python src/vibe_lens.py --repo ..\koi --no-analyze`）**：
+koi 产出 **10 张**——1 仅脚本引用（`engine_command.dart`，带"名字还出现在 test:12"）+ 6 克隆
+（`local_stack` 三段共变 50% → "真重复该抽"；`app_shell` 20% → "长得像别硬抽"）+ 1 文件环
+（`media_card_route ↔ media_page ↔ search_page ↔ search_route`，带最小断点候选）+ 2 枢纽
+（`failure.dart` 15、`ports/source_runtime.dart` 11）。终端一行：`修复单 10 张（先看：…）-> tickets.md`。
 
 **机器接口实测（2026-12-08 16:47，`python src/vibe_lens.py --mcp` 喂三条 JSON-RPC 给 koi）**：
 `health` → 146 文件 + 4 项眼线状态（types/smells/secrets/sast）；`trace("play")` → 5 命中、闭包 0；

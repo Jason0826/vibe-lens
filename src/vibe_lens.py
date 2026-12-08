@@ -21,7 +21,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # 版本号只在这一处声明：CHANGELOG.md 顶部必须与它一致（self_check 会对账，
 # 防"代码一处、文档一处"的漂移，规则 6/27）。发版时改这里 + CHANGELOG + 打 tag。
-VERSION = "0.6.9"
+VERSION = "0.6.10"
 
 DIRECTIVE_RE = re.compile(r"^\s*(?:import|export|part)\s+['\"]([^'\"]+)['\"]", re.M)
 NAME_RE = re.compile(r"^name:\s*([^\s#]+)", re.M)
@@ -2898,8 +2898,154 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     # 语法门结果必须**落盘**：只活在内存里，报告和下一个 agent 就看不到"这次到底跑没跑门"（原则 47）。
     # 页面里嵌的 findings 不含 _gate（门检的就是这一页；加了它就成了"检的和发的不一致"）。
     findings["_gate"] = js_gate(out_dir / f"{repo.name}-map.html")
+    # 修复单（#7）：独立产物，不进判定——findings 里只留一个指针（docs/design/fix-tickets.md）
+    _tk = build_tickets(findings, repo)
+    (out_dir / "tickets.json").write_text(json.dumps(_tk, ensure_ascii=False, indent=1), encoding="utf-8")
+    (out_dir / "tickets.md").write_text(tickets_markdown(_tk, repo.name), encoding="utf-8")
+    findings["_tickets"] = {"count": len(_tk["tickets"]), "file": "tickets.json"}
     (out_dir / "findings.json").write_text(json.dumps(findings, ensure_ascii=False, indent=1), encoding="utf-8")
     return findings
+
+TICKET_SCHEMA = 1
+# 单子的严重度顺序与健康摘要同源（红线 > 死码 > 重复 > 环 > 枢纽）；**不排跨 kind 总分**（规则 49）
+TICKET_ORDER = ("redline", "dead", "script_only", "test_only", "clone", "cycle", "hub")
+
+
+def _tk_refs(dead_refs, rel):
+    """死码点名（谁还在提它的名字）——删之前必须看的那一行。"""
+    got = dead_refs.get(rel) or {}
+    items = got.get("items") or []
+    if not items:
+        return "没人点名"
+    first = items[0]
+    return (f"名字还出现在 {first.get('file')}:{first.get('line')}"
+            f"（{first.get('kind')}）等 {got.get('count', len(items))} 处")
+
+
+def _tk_clone_done(rate):
+    if rate is None:
+        return "共变率判不了（样本不足）：先确认各走各的或抽；抽完重扫，该簇消失且 diff.clones.grew == false"
+    if rate >= 0.5:
+        return "这是真重复：抽成公共件；重扫后该簇消失且 diff.clones.grew == false"
+    return "共变率 <50%：长得像不等于重复，别硬抽；确认后重扫该簇不许再出现新的"
+
+
+def build_tickets(findings, repo: Path):
+    """findings → 修复单（docs/design/fix-tickets.md）。只消费既有判定，不新增判定、不写代码、不排总分。
+    独立产物：out/<repo>/tickets.json + tickets.md；findings 里只留指针（count/file）。"""
+    tickets, dead_refs = [], findings.get("dead_references") or {}
+    rules = findings.get("rules") or {}
+    for v in rules.get("violations") or []:
+        tickets.append({
+            "id": f"redline|{v.get('rule')}|{v.get('from_file')}->{v.get('to_file')}",
+            "kind": "redline", "where": v.get("from_file") or "",
+            "why": (f"红线「{v.get('rule')}」被踩：{v.get('from_file')} → {v.get('to_file')}"
+                    f"（{v.get('why') or '规则库里的理由'}）"),
+            "done": "改依赖方向，或把该方向写进规则库的 except 并给理由；重扫 rules.violations 为空且 verdict != violated",
+            "evidence": {"rule": v.get("rule"), "from_file": v.get("from_file"), "to_file": v.get("to_file")},
+        })
+    for rel in findings.get("orphans") or []:
+        tickets.append({
+            "id": f"dead|{rel}", "kind": "dead", "where": rel,
+            "why": f"零引用（没有任何文件 import 它）。{_tk_refs(dead_refs, rel)}",
+            "done": "接上（重扫后不在 orphans）或删掉（files 里没有它）",
+            "evidence": {"refs": (dead_refs.get(rel) or {}).get("items") or []},
+        })
+    for d in findings.get("transitive_dead") or []:
+        rel = d.get("file")
+        tickets.append({
+            "id": f"dead|{rel}", "kind": "dead", "where": rel,
+            "why": (f"传递死码：只被死文件 {', '.join(d.get('referenced_by') or [])} 引用。"
+                    f"{_tk_refs(dead_refs, rel)}"),
+            "done": "接上或删掉；重扫后不在 transitive_dead",
+            "evidence": {"referenced_by": d.get("referenced_by") or [],
+                         "refs": (dead_refs.get(rel) or {}).get("items") or []},
+        })
+    for rel in findings.get("script_only") or []:
+        tickets.append({
+            "id": f"dead|{rel}", "kind": "script_only", "where": rel,
+            "why": (f"只有脚本（tool/ bin/ scripts/）在 import 它——脚本是活代码的弱证据，产品代码没人用。"
+                    f"{_tk_refs(dead_refs, rel)}"),
+            "done": "要么把它当库接进图（产品代码 import 它），要么把脚本当产品入口并认领；重扫后不在 script_only",
+            "evidence": {"refs": (dead_refs.get(rel) or {}).get("items") or []},
+        })
+    for rel in findings.get("test_only") or []:
+        tickets.append({
+            "id": f"dead|{rel}", "kind": "test_only", "where": rel,
+            "why": f"只被测试引用——可能是规格的机器可读副本，也可能是真死码。{_tk_refs(dead_refs, rel)}",
+            "done": ("确认是规格副本 → 在 eval/labels 标「判不了」并写理由；否则删掉或接上；"
+                     "重扫后不在 test_only"),
+            "evidence": {"refs": (dead_refs.get(rel) or {}).get("items") or []},
+        })
+    for c in findings.get("clones_human") or []:
+        members = c.get("members") or []
+        rate = ((c.get("co_change") or {}).get("rate"))
+        where = " ↔ ".join(f"{m.get('file', '')}:{m.get('start', '?')}" for m in members[:3])
+        tickets.append({
+            "id": f"clone|{c.get('id')}", "kind": "clone", "where": where,
+            "why": (f"{c.get('span')} 行逐字近乎相同（{len(members)} 处）；"
+                    f"共变率 {'判不了' if rate is None else f'{round(rate * 100)}%'}"
+                    f"（{((c.get('co_change') or {}).get('commits_together'))}"
+                    f"/{((c.get('co_change') or {}).get('commits_touching'))} 次一起改）"),
+            "done": _tk_clone_done(rate),
+            "evidence": {"clone_id": c.get("id"), "span": c.get("span"),
+                         "members": [{"file": m.get("file"), "start": m.get("start"), "end": m.get("end")}
+                                     for m in members],
+                         "co_change": c.get("co_change")},
+        })
+    for s in findings.get("signals") or []:
+        kind = str(s.get("kind") or "")
+        if s.get("acked") or s.get("structural") or not kind.startswith("cycle"):
+            continue
+        pair = s.get("pair") or []
+        cands = s.get("cut_candidates") or []
+        cut = "；".join(f"{c.get('direction')}（断 {c.get('edges_removed')} 条）" for c in cands[:2])
+        tickets.append({
+            "id": f"cycle|{kind}|{'|'.join(sorted(pair))}", "kind": "cycle",
+            "where": " ↔ ".join(pair),
+            "why": f"{s.get('relation') or kind}：{len(pair)} 个成员互相 import。最小断点：{cut or '（没算）'}",
+            "done": "按上面的方向断边；重扫后该环不在 signals（不是把规则放宽）",
+            "evidence": {"pair": pair, "relation": s.get("relation"), "cut_candidates": cands},
+        })
+    for s in findings.get("signals") or []:
+        if s.get("kind") != "hub" or s.get("acked"):
+            continue
+        rel = s.get("file")
+        tickets.append({
+            "id": f"hub|{rel}", "kind": "hub", "where": rel,
+            "why": f"扇入 {s.get('fan_in')}（≥ 阈值）：被很多地方依赖的公共入口",
+            "done": "认领（--set-rule \"ack-hub: 文件 = 凭什么\"，带署名），或拆到扇入 < 阈值；重扫后该条 acked=true",
+            "evidence": {"fan_in": s.get("fan_in")},
+        })
+    order = {k: i for i, k in enumerate(TICKET_ORDER)}
+    tickets.sort(key=lambda t: (order.get(t["kind"], 99), t["id"]))
+    return {"schema_version": TICKET_SCHEMA, "repo": findings.get("repo"),
+            "snapshot": findings.get("snapshot"), "tickets": tickets}
+
+
+def tickets_markdown(doc, repo_name=""):
+    """给人读的同一份单子：一张单一段，三段话（为什么 / 改哪 / 怎么算完）。"""
+    ts = doc.get("tickets") or []
+    snap = doc.get("snapshot") or {}
+    lines = [f"# 修复单 · {repo_name or doc.get('repo') or ''}",
+             f"",
+             f"{len(ts)} 张（{snap.get('scanned_at') or '未知时刻'} 扫描；"
+             f"HEAD {str(snap.get('repo_head') or '未记录')[:8]}）。"
+             f"它只是**处方**：判定在 findings.json，动手归你/agent。", ""]
+    if not ts:
+        lines.append("这个仓没有要修的东西（零张单）。")
+        return "\n".join(lines) + "\n"
+    for i, t in enumerate(ts, 1):
+        lines += [f"## {i:02d} · {t['kind']} · `{t['id']}`", "",
+                  f"- **在哪**：`{t['where']}`",
+                  f"- **为什么**：{t['why']}",
+                  f"- **怎么算完**：{t['done']}", ""]
+    return "\n".join(lines)
+
+
+
+    """调用参数不合法（缺必填 / 工具名不认识）——按 MCP 的 -32602 回，不静默。"""
+
 
 class _McpParamError(Exception):
     """调用参数不合法（缺必填 / 工具名不认识）——按 MCP 的 -32602 回，不静默。"""
@@ -3228,6 +3374,16 @@ def main():
             print(f"  · 缺「{c['label']}」——{c['tool']} 没装：{c['hint']}")
     if f.get("diff"):
         print_diff(f["diff"])
+    _tkinfo = f.get("_tickets") or {}
+    if _tkinfo:
+        first = ""
+        try:
+            doc = json.loads((out_dir / _tkinfo["file"]).read_text(encoding="utf-8"))
+            ts = doc.get("tickets") or []
+            first = "（先看：" + ts[0]["id"] + "）" if ts else ""
+        except (OSError, ValueError):
+            pass
+        print(f"修复单 {_tkinfo['count']} 张{first} -> {out_dir / 'tickets.md'}")
     print(f"输出 -> {out_dir}")
 
 if __name__ == "__main__":
