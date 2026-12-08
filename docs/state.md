@@ -1,6 +1,6 @@
 # state.md — vibe-lens 接手须知
 
-> 最后核对：2026-12-08 08:30 · **v0.6.6**（P2 自审：Python 探测器 + compileall 眼线——它终于能审自己，产品代码 0 死码）
+> 最后核对：2026-12-08 14:20 · **v0.6.7**（P3 改动体检：两次快照之间"碰了哪些枢纽 / 新长死码 / 越没越红线 / 测试动没动"）
 
 ## 新会话怎么开工（先读这三段，其余按需）
 
@@ -22,6 +22,12 @@
 - **一个表示**：同一件事只留一处表示，引入新表示时旧表示同一次退场
 
 ## 现在到哪了
+
+**v0.6.7（2026-12-08）**：**P3 改动体检**。`--diff` 只答"差了什么"，答不了"这次动了什么"。
+新增 `findings.diff.audit`（`change_audit`）：用两次快照的 `repo_head` 跑 `git diff --name-only`，
+把改动分五类（产品/测试/包外/生成物/删除）、点名碰到的**枢纽**（扇入）、**新长与消掉的死码**、
+**踩没踩红线**（没立红线说"判不了"）、**测试动没动**；同一棵树说"没有改动可体检"。终端 / 对比弹窗 /
+开工单三处渲染同一份 headline。自检 199 → **209 项**。
 
 **v0.6.6（2026-12-08）**：**P2 自审**。以前扫自己是"0 个产品文件"，现在有了 Python 探测器
 （`pyproject.toml` + src-layout；`__main__` 守卫算入口，不靠文件名）+ `python -m compileall` 眼线
@@ -139,31 +145,36 @@ tag `v0.1.1`。
 生成物不是人工枢纽（A1 认领仍生效）· koi 6 个克隆簇里 4 个是"长得像"不是重复 · 那个黄色候选
 `category_browse_page.dart` 有 6 处点名、是活代码。
 
-## 下一件（P0 与它的三处收尾都已收口；现在轮到 P1）
+## 下一件（P0–P3 四段都收口了；接下来是挂账与候选池里挑一件）
 
 0. ~~P0 的收尾：三处口径修正~~ **已完成（v0.6.4）**：脚本 import 算引用者（`script_only` 一档）·
    `dead_references` 按解析结果校验同名 import · `cycle_shape` 把板块环分「结构性 / 真缠绕」。
    效果：koi 待处理 12→3、soulbridge 5→3，精确率 7/9 与 4/7。剩下的"环是导航"那条（文件环）
    仍是假发现，要判它得懂 Flutter 路由语义——**故意不做**（判据只吃文件和边，不为一个框架特判）。
-1. **P1 多眼聚合**（逻辑/安全）：**两刀都完成了**——v0.6.2 探测+报缺、v0.6.5 装了就跑
+1. **P1 多眼聚合**：**两刀都完成了**——v0.6.2 探测+报缺、v0.6.5 装了就跑
    （gitleaks / semgrep / npm audit）。还差 **eslint**（要仓内配置，soulbridge 没有 eslint 配置，
    接了也是 installed 待配置）；**P1 可以算收口**，除非你要我接 eslint。
-2. ~~**P2 自审**~~ **已完成（v0.6.6）**：Python 探测器 + compileall 眼线 + 自审例外；
-   顺手修了 `build_faces.py` 的模块级副作用与 `--repo .` 的产物落点。下一件是 P3。
-3. **P3 改动体检**：算 diff 的宏观形状（碰了哪些枢纽 / 新死码 / 越红线 / 碰生成物 / 测试动没动）。
-4. 挂账：`dead_references` 只扫本包；**CI 没接**（要先在 docker/act 干跑一次）；
-   **`js_gate` 在没装 node 的机器上会崩**（`_sp.run(["node"...])` 没兜 FileNotFoundError）；
-   **testdata 夹具会被自审当成产品代码扫进来**（现在靠"它们本来就在 testdata/ 下、一眼能认"，
-   没做排除——排除是产品规则，要做就得带"跳过了哪些目录"的报数）。
+2. ~~**P2 自审**~~ **已完成（v0.6.6）**：Python 探测器 + compileall 眼线 + 自审例外。
+3. ~~**P3 改动体检**~~ **已完成（v0.6.7）**：`findings.diff.audit`——碰了哪些枢纽 / 新长与消掉的
+   死码 / 越没越红线 / 测试动没动；同一棵树不编。证据见 §基线「改动体检实测」。
+4. 挂账（按该做的顺序）：
+   a. **`js_gate` 没兜 node 缺失**（`_sp.run(["node"...])` 会 traceback）——小修，但要红先于绿。
+   b. **testdata 夹具会被自审当成产品代码扫进来**：排除是产品规则，要做就得带"跳过了哪些目录"的报数，
+      否则是静默少一块。
+   c. `dead_references` 只扫本包；**CI 没接**（要先在 docker/act 干跑一次）。
+5. 候选池里下一件（README §候选池）：**机器接口**（agent 读图的标准格式）或 **发布工程**
+   （pip 包 / 入口脚本 / 把 template 与 vendor 图库一起打进去）——pyproject 已经立了元数据，
+   发布工程只差安装器。
 
 ## 判据与命令
 
 ```powershell
-python src/vibe_lens.py --version      # vibe-lens 0.6.6（版本号只在代码里声明一次）
+python src/vibe_lens.py --version      # vibe-lens 0.6.7（版本号只在代码里声明一次）
 python -m compileall -q src test       # 语法
-python test/self_check.py              # 199 项 / 13–20 秒（含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 假 tsc / 假眼线 / Python 夹具）
-python test/mutate_check.py            # 7 变异必须全红（活的判据看守，约 105–220 秒随负载）
+python test/self_check.py              # 209 项 / 13–20 秒（含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 假 tsc / 假眼线 / Python 夹具）
+python test/mutate_check.py            # 7 变异必须全红（活的判据看守，约 105–270 秒随负载）
 python src/vibe_lens.py --repo .                          # 自审（产物进 out/vibe-lens/，标注/规则用自己的家）
+python src/vibe_lens.py --repo . --diff out\vibe-lens\findings.json   # 自审 + 改动体检（这次动了什么）
 python src/vibe_lens.py --repo ..\koi --no-analyze          # Dart：139 文件 / 待处理 3（结构性环 11 单列）
 python src/vibe_lens.py --repo ..\soulbridge --no-analyze   # TS：37 源文件 / 待处理 3 / 包外 166（12 接进图）
 python src/vibe_lens.py --repo ..\koi --semgrep-config <规则.yml>   # 眼线：dart analyze + gitleaks + semgrep
@@ -210,6 +221,13 @@ core/src ↔ storage，都是父子/内核类型共享）/ 包外 **166**：**12
 只读审计 **263 文件指纹** / `verdict` 未声明（还没立红线）。
 **眼线**：tsc **0 条**、gitleaks **0 条**（37 个文件）、npm audit（`--eyes-net`）**0 条**、semgrep 缺规则配置。
 
+**改动体检实测（2026-12-08 14:30，`python src/vibe_lens.py --repo . --diff out\vibe-lens\findings.json`）**：
+上次快照 HEAD `397ba08` → 现在 `de90165`，体检说「动了 6 个文件（产品 1 / 测试 1 / 文档与配置 4）；
+测试动了 1 个；没碰到枢纽；红线没立——越没越判不了（不是通过）」。同一次对比里 `diff_story` 说的是
+「没多也没少（树变了，但这几项没变）」——**树变了与发现没变是两件事**，以前混成一句"和上一次同一棵树"
+（本轮顺手修了，自检有断言）。这是"改动"第一次被产品自己描述出来：不看 diff 内容，只看形状
+（碰了谁、长了什么、越没越线）。
+
 **自审基线（2026-12-08 08:24，`python src/vibe_lens.py --repo .`）**：**48 源文件 / 5 个包**——
 3 个夹具包（`demo_sick` 25、`fixture_app` 7、`@tsfix/app` 12、`@tsfix/core` 2）+ **本仓 `vibe-lens` 2 个 py
 文件**（`src/vibe_lens.py` + `src/faces/build_faces.py`，`test/` 与 `eval/` 分别是测试/脚本目录）。
@@ -239,7 +257,7 @@ core/src ↔ storage，都是父子/内核类型共享）/ 包外 **166**：**12
 - 认领/红线的理由写在 `rules/koi.json`，署名用 `koi-lead（经 koi 开发 agent 判定，小灵代写）`
 - **改 koi 代码前先看它能不能编译**（另一边会话常在改，`gates` pre-commit 会拦住）
 
-<!-- BEGIN: tools (generated) sha256=68c14cfe3ec6c04970b20e330dbefa6aae6468b97f567e761f0730c31f4e53c5 -->
+<!-- BEGIN: tools (generated) sha256=22eaaf024ff3c3aa0116084fb8383b7749699582f1589744a860c2390acb85b5 -->
 ## 工具清单（自动生成）
 
 > 由 `tool/generate-tool-index.mjs` 生成，**别手改**。新增 / 修改 / 移动工具后，在工作区根 `E:\git-workspace\repos` 跑：
@@ -254,7 +272,7 @@ core/src ↔ storage，都是父子/内核类型共享）/ 包外 **166**：**12
 | 验收 | `eval/precision.py` | 按人工标注算每条发现的精确率（真 / 假 / 判不了） | 想知道"报出来的有几条是真的"，或复核标注集是否还跟得上扫描结果 | `python eval/precision.py --repo koi` |
 | 构建 | `src/faces/build_faces.py` | 用同一份体检数据渲染三张候选脸，产物过语法门后落到 out/ | 想对比三种版式，或候选脸要出厂换防时 | `python src/faces/build_faces.py [--data ...] [--out ...]` |
 
-### 共享工具（工作区根 `tool/`，20）
+### 共享工具（工作区根 `tool/`，22）
 
 > 共享工具在工作区根运行；相对本项目路径是 `../tool/`。
 
@@ -264,6 +282,7 @@ core/src ↔ storage，都是父子/内核类型共享）/ 包外 **166**：**12
 | 门禁 | `../tool/loop.mjs` | 四段循环（shape/build/review/ship）的段位判定、出口校验与 grill 评审包 | 开工前定段；任何"做完了/可以交了"的自述之前；设计需要独立评审时 | `node tool/loop.mjs status` |
 | 验收 | `../tool/check-web-token.ps1` | Check restart-web's token helpers on a live host and log | When restart-web starts or stops publishing a token URL | `powershell -File tool/check-web-token.ps1` |
 | 探针 | `../tool/capture-window.ps1` | Capture a process main window to PNG | UI evidence capture on Windows | `powershell -File tool\capture-window.ps1 -OutFile x.png -ProcessName koi_ui` |
+| 探针 | `../tool/opencode-service-watch.ps1` | Record how the OpenCode background server exits, with exit code and precise time | When the OpenCode service must not disappear silently again | `powershell -File tool/opencode-service-watch.ps1` |
 | 部署 | `../tool/cutover-web-host.ps1` | One-shot cutover: orphan web host -> supervised host | When the web host still runs from a deleted or moved install | `powershell -File tool/cutover-web-host.ps1 -Port 3080` |
 | 部署 | `../tool/repoint-workspace.ps1` | Move one DSH Workspace record to its real folder | When a session opens the wrong folder for an existing project | `powershell -File tool/repoint-workspace.ps1 -OldPath <path>` |
 | 部署 | `../tool/rollback.ps1` | Undo a plugin install: junction, bundle entry, backup | When a plugin install broke the app and must be undone | `powershell -File tool/rollback.ps1` |
@@ -279,5 +298,6 @@ core/src ↔ storage，都是父子/内核类型共享）/ 包外 **166**：**12
 | 运维 | `../tool/web-host.cmd` | Launch the bundled dsh web host on the fixed port | Started by the supervisor; never run by hand | `tool/web-host.cmd` |
 | 运维 | `../tool/web-host-heartbeat.ps1` | Start the host task again when nothing listens on the port | As the 5-minute scheduled task of last resort | `powershell -File tool/web-host-heartbeat.ps1` |
 | 运维 | `../tool/web-host-supervisor.ps1` | Keep exactly one dsh web alive and republish its token URL | The DshWebHost task action, so the host survives a crash | `powershell -File tool/web-host-supervisor.ps1 -Port 3080` |
+| 运维 | `../tool/opencode-service-heartbeat.ps1` | Restart the OpenCode background service when its port stops answering | As the 5-minute scheduled task that keeps remote OpenCode access alive | `powershell -File tool/opencode-service-heartbeat.ps1` |
 | 历史 | `../tool/test-watchdog.ps1` | Kill the host once, time how fast the supervisor recovers | After changing the supervisor, to prove recovery really works | `powershell -File tool/test-watchdog.ps1` |
 <!-- END: tools -->

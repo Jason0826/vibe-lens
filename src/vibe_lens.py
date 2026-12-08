@@ -21,7 +21,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # 版本号只在这一处声明：CHANGELOG.md 顶部必须与它一致（self_check 会对账，
 # 防"代码一处、文档一处"的漂移，规则 6/27）。发版时改这里 + CHANGELOG + 打 tag。
-VERSION = "0.6.6"
+VERSION = "0.6.7"
 
 DIRECTIVE_RE = re.compile(r"^\s*(?:import|export|part)\s+['\"]([^'\"]+)['\"]", re.M)
 NAME_RE = re.compile(r"^name:\s*([^\s#]+)", re.M)
@@ -481,7 +481,8 @@ def set_labels(path: Path, repo: Path, items, by: str):
 RULES_DIR = Path(__file__).resolve().parent.parent / "rules"
 HUB_FANIN = 10           # lib 内被 ≥ 这么多文件直接 import 算"枢纽"：要么认领，要么拆
 RULES_VERSION = 1
-SCHEMA_VERSION = 6        # 形状版本：v6 起死码多一档 script_only（仅脚本引用），板块环多 structural 标记
+SCHEMA_VERSION = 7        # 形状版本：v7 起 _gate 从 list 变成 {status,fails,reason}（没装 node 是 missing，不是崩）
+                          # v6（2026-12-08）：死码多一档 script_only（仅脚本引用），板块环多 structural 标记
                           # v5（2026-12-07）：独立眼线统一成一只眼——analyzer_unused / analyzer_error /
                           # analyzer_note 退场，改成 analyzer_off / analyzer_ran / analyzer_findings /
                           # analyzer_errors，per_package[].analyzer 带 status（ok / failed / missing）。
@@ -1675,7 +1676,11 @@ def npm_audit_analyze(repo: Path, allow_network: bool):
 
 def js_gate(html_path):
     """HTML 内联脚本必须通过 node --check 才算出厂。
-    （2026-11-28 事故：未加引号的 z-index 键让整页脚本静默炸掉——防它再犯。）"""
+    （2026-11-28 事故：未加引号的 z-index 键让整页脚本静默炸掉——防它再犯。）
+
+    返回 {"status": "ran"|"missing"|"failed", "fails": [...], "reason": str|None}：
+    没装 node 是「没跑成」，不是「没有语法错误」，也不是崩溃（原则 11）。
+    """
     import re as _re, subprocess as _sp, tempfile as _tmp
     html = Path(html_path).read_text(encoding="utf-8")
     fails = []
@@ -1683,11 +1688,18 @@ def js_gate(html_path):
         with _tmp.TemporaryDirectory() as td:
             p = Path(td) / f"blk{i}.js"
             p.write_text(block, encoding="utf-8")
-            r = _sp.run(["node", "--check", str(p)], capture_output=True, text=True)
+            try:
+                r = _sp.run(["node", "--check", str(p)], capture_output=True, text=True, timeout=60)
+            except FileNotFoundError:
+                return {"status": "missing", "fails": fails,
+                        "reason": "没装 node（找不到 node 可执行文件）：出厂语法门没跑，不算通过"}
+            except _sp.TimeoutExpired:
+                return {"status": "failed", "fails": fails,
+                        "reason": "node --check 超过 60 秒：没跑成，不算通过"}
             if r.returncode != 0:
                 lines = (r.stderr or "").strip().splitlines()
                 fails.append(f"块{i}: {lines[-1] if lines else '未知错误'}")
-    return fails
+    return {"status": "ran", "fails": fails, "reason": None}
 
 # ---------- 单包扫描 ----------
 
@@ -1952,6 +1964,114 @@ def diff_findings(prev, cur, prev_path=None):
 # 它不新增事实：每行都能在 diff 的分组里逐条核对；标题里的数与 totals 对账（规则 51）。
 DIFF_STORY_ORDER = ("redline", "dead", "cycle", "hub", "clone")
 
+# 改动体检（P3）：两次快照之间**动了什么**——不读 diff 内容，只算宏观形状。
+# 问题来自"贴近 code review 的那一半"：分组数字说不出"这次碰了枢纽 / 新长死码 / 越没越红线"。
+AUDIT_SHOW = 3          # 每类最多点名几个（取舍可见：多了就报数）
+
+
+def git_changed_files(repo, from_head, to_head):
+    """两个快照之间改了哪些文件（只读 git diff --name-only）。失败要说清为什么。"""
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "diff", "--name-only", f"{from_head}..{to_head}"],
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=120)
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as e:
+        return None, f"git diff 跑不了（{type(e).__name__}）——改动体检算不了"
+    if r.returncode != 0:
+        first = ((r.stderr or "").strip().splitlines() or ["没输出"])[0]
+        return None, f"git diff 退出码 {r.returncode}：{first}"
+    return [ln.strip().replace("\\", "/") for ln in (r.stdout or "").splitlines() if ln.strip()], None
+
+
+def change_audit(prev, cur, dif, repo):
+    """这次改动的影响面：碰了哪些枢纽 / 新长或被救活的死码 / 越没越红线 / 生成物与测试动没动。
+    只算"形状"，不评"写得对不对"（那是 code review 的活）。"""
+    phead = (prev.get("snapshot") or {}).get("repo_head")
+    chead = (cur.get("snapshot") or {}).get("repo_head")
+    if not phead or not chead:
+        return {"available": False, "why": "两次快照没记 git HEAD——算不出这次改了哪些文件"}
+    if phead == chead:
+        return {"available": False, "why": f"同一棵树（HEAD {chead[:12]}），没有改动可体检"}
+    changed, err = git_changed_files(repo, phead, chead)
+    if err:
+        return {"available": False, "why": err}
+
+    changed_set = set(changed)
+    files = set(cur.get("files") or [])
+    generated = set(cur.get("generated_files") or [])
+    hubs = _hubs(cur)
+    buckets = {"product": [], "tests": [], "outside": [], "other": [], "generated": [], "deleted": []}
+    src_roots = []
+    for p in cur.get("per_package") or []:
+        det = next((d for d in DETECTORS if d.lang == p.get("lang")), None)
+        if det is not None:
+            root = (p.get("root") or "").strip("/")
+            src_roots.append(f"{root}/{det.source_dir}".strip("/") if root not in ("", ".") else det.source_dir)
+    for rel in changed:
+        det = detector_for(rel)
+        is_test = (any(f"/{d}/" in "/" + rel for d in (det.test_dirs if det else ()))
+                   or rel.endswith("_test.dart") or ".test." in rel or ".spec." in rel)
+        if rel in generated:
+            buckets["generated"].append(rel)
+        elif not (repo / rel).exists():
+            # 「删掉了」要按文件在不在盘上判；不能拿"不在源码清单里"当删除（文档/配置也不在清单里）
+            buckets["deleted"].append(rel)
+        elif is_test:
+            buckets["tests"].append(rel)
+        elif rel in files:
+            if src_roots and not any(rel == r or rel.startswith(r + "/") for r in src_roots):
+                buckets["outside"].append(rel)    # 包外依赖者：在图上，但不是产品代码
+            else:
+                buckets["product"].append(rel)
+        else:
+            buckets["other"].append(rel)      # 文档 / 配置 / 模板 / 标注库：不是产品代码，但也是改动
+
+    hubs_touched = [{"file": f, "fan_in": hubs[f]} for f in sorted(changed_set & set(hubs))]
+    dead = dif.get("dead") or {}
+    new_dead = [{"file": d["file"], "after": d["after"]}
+                for d in (dead.get("new") or []) + (dead.get("worsened") or [])]
+    cleared_dead = [{"file": d["file"], "before": d["before"]}
+                    for d in (dead.get("removed") or []) + (dead.get("fixed") or [])]
+    violations = (cur.get("rules") or {}).get("violations") or []
+    red_touched = [v for v in violations
+                   if v.get("from_file") in changed_set or v.get("to_file") in changed_set]
+    red_declared = bool((cur.get("rules") or {}).get("deny_declared"))
+
+    def names(items, field="file"):
+        got = [Path(i[field]).name for i in items[:AUDIT_SHOW]]
+        return "、".join(got) + (f" 等 {len(items)} 个" if len(items) > AUDIT_SHOW else "")
+
+    bits = [f"动了 {len(changed)} 个文件（产品 {len(buckets['product'])} / 测试 {len(buckets['tests'])}"
+            + (f" / 包外 {len(buckets['outside'])}" if buckets["outside"] else "")
+            + (f" / 文档与配置 {len(buckets['other'])}" if buckets["other"] else "")
+            + (f" / 生成物 {len(buckets['generated'])}" if buckets["generated"] else "")
+            + (f" / 删除 {len(buckets['deleted'])}" if buckets["deleted"] else "") + "）"]
+    bits.append(f"测试动了 {len(buckets['tests'])} 个" if buckets["tests"] else "测试没动")
+    if hubs_touched:
+        bits.append(f"碰到 {len(hubs_touched)} 个枢纽：{names(hubs_touched)}（改动波及面大，先看影响面）")
+    else:
+        bits.append("没碰到枢纽")
+    if new_dead:
+        bits.append(f"新长 {len(new_dead)} 个死码：{names(new_dead)}")
+    if cleared_dead:
+        bits.append(f"消掉 {len(cleared_dead)} 个死码（删掉或接上，明细看 diff）")
+    if red_touched:
+        bits.append(f"踩到 {len(red_touched)} 处红线")
+    elif red_declared:
+        bits.append("没越红线")
+    else:
+        bits.append("红线没立——越没越判不了（不是通过）")
+    return {"available": True,
+            "range": {"from_head": phead[:12], "to_head": chead[:12],
+                      "from_at": (prev.get("snapshot") or {}).get("scanned_at"),
+                      "to_at": (cur.get("snapshot") or {}).get("scanned_at")},
+            "changed": {"total": len(changed), **{k: len(v) for k, v in buckets.items()}},
+            "hubs_touched": hubs_touched,
+            "dead": {"new": new_dead, "cleared": cleared_dead},
+            "redlines": {"declared": red_declared, "touched": red_touched},
+            "headline": "；".join(bits) + "。"}
+
+
 def diff_story(dif):
     """一句标题 + 按严重度排的几行（每行带 kind/level/text）。
     点名最多两个 + "另有 N 个"（取舍可见，规则 18）；没变化就说没多也没少，别给一行空话。"""
@@ -2026,7 +2146,9 @@ def diff_story(dif):
     lines.sort(key=lambda x: order.get(x["kind"], 99))
     t = dif.get("totals") or {}
     if not lines:
-        head = "没多也没少（和上一次同一棵树）"
+        # "没多也没少"有两种：真的同一棵树 / 树变了但这几项没变——不许混成一句（规则 44）
+        head = ("没多也没少（和上一次同一棵树）" if dif.get("same_tree")
+                else "没多也没少（树变了，但这几项没变）")
     else:
         head = f'{dif.get("verdict")}：改善 {t.get("improved", 0)} 处 / 恶化 {t.get("worsened", 0)} 处'
     return {"verdict": dif.get("verdict"), "headline": head, "lines": lines,
@@ -2046,6 +2168,11 @@ def print_diff(dif):
             print("  注意：两次的 HEAD 不同——差异里混进了这期间的提交，数字按「不同时刻」读（规则 44）")
     for ln in story.get("lines") or []:
         print(f'  · {ln["text"]}')
+    au = dif.get("audit") or {}
+    if au.get("available"):
+        print(f'  改动体检：{au["headline"]}')
+    elif au.get("why"):
+        print(f'  改动体检：{au["why"]}')
     cl = dif["clones"]
     print(f'  克隆簇  已解决 {len(cl["resolved"])} / 新增 {len(cl["new"])} / 未变 {cl["kept"]}'
           + ("　克隆零增长 ✓（没有新簇）" if not cl["grew"] else "　⚠ 有新簇出现"))
@@ -2639,7 +2766,10 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     findings["signals"] = signals
     if diff_path:
         # 对比要在所有"身份"都就位之后做：克隆 id / 死码名单 / 环 / 枢纽 / 红线
-        findings["diff"] = diff_findings(load_previous_findings(diff_path), findings, diff_path)
+        prev_snap = load_previous_findings(diff_path)
+        findings["diff"] = diff_findings(prev_snap, findings, diff_path)
+        # P3 改动体检：在"差了什么"之外回答"这次动了什么"（枢纽 / 死码 / 红线 / 测试）
+        findings["diff"]["audit"] = change_audit(prev_snap, findings, findings["diff"], repo)
 
     # ---- 断点候选：环的价值全在"断哪条边" ----
     # koi 的 agent 反馈："ui ↔ pages 那个环，我 grep 了三次才定位到唯一的反向边。

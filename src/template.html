@@ -159,9 +159,17 @@ function diffHtml() {
   // 先说人话（story 由扫描器算好：标题 + 按严重度排的几行），再给逐条名单
   const story = (ST.lines || []).map(ln =>
     `<div class="row" style="color:${ln.level === "bad" ? "#f0b849" : "#8aa0bb"}">· ${ln.text}</div>`).join("");
+  const AU = DF.audit || {};
+  const audit = AU.available
+    ? `<div class="row" style="margin-top:6px"><b>改动体检</b> ${AU.headline}</div>`
+      + ((AU.hubs_touched || []).length
+         ? (AU.hubs_touched || []).slice(0, 4).map(h => `<div class="dim2">· 枢纽 ${h.file}（扇入 ${h.fan_in}）</div>`).join("")
+         : "")
+    : (AU.why ? `<div class="row" style="color:var(--dim)"><b>改动体检</b> ${AU.why}</div>` : "");
   return `<div class="row"><b>${ST.headline || DF.verdict}</b></div>${story}
     <div class="row">上次：${stampOf(DF.previous.scanned_at)}（HEAD ${String(DF.previous.repo_head || "未记录").slice(0, 8)}）`
     + (DF.same_tree ? "" : " · ⚠ 两次的 HEAD 不同或未记录，差异里可能混进提交") + `</div>
+    ${audit}
     <div class="row"><b>克隆簇</b> 已解决 ${C.resolved.length} / 新增 ${C.new.length} / 未变 ${C.kept}　`
     + (C.grew ? `<span style="color:#d8a834">⚠ 有新簇出现</span>` : `<span style="color:var(--green)">克隆零增长 ✓</span>`) + `</div>
     ${li(C.new, c => `⚠ 新增 ${c.id}（${c.span} 行）：${c.members.slice(0, 2).join("、")}`)}
@@ -411,9 +419,11 @@ function kickoffBrief(){
       : `⚠ 只读审计异常：目标仓被改动 ${ss.target_writes} 处（${ss.changed_files.slice(0, 5).join("、")}）——动手前先查是什么改了它。`);
   }
   if (F.diff) {
-    const D = F.diff, ST = D.story || {};
+    const D = F.diff, ST = D.story || {}, AU = D.audit || {};
     L.push(`比上次（${stampOf(D.previous.scanned_at)}）：${ST.headline || D.verdict}`);
     (ST.lines || []).slice(0, 3).forEach(ln => L.push(`  · ${ln.text}`));
+    if (AU.available) L.push(`  改动体检：${AU.headline}`);
+    else if (AU.why) L.push(`  改动体检：${AU.why}`);
     L.push(`  （逐条名单在 findings.json 的 diff 里；"改善/恶化"只比同一身份有没有变，不比总分）`);
   }
   return L.join("\n");

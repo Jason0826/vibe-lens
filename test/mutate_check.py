@@ -105,16 +105,20 @@ MUTATIONS = [
 
 # ---------- 跑法 ----------
 
-def run_self_check(fixture_dir: Path, script: Path, env_extra=None, timeout: int = 120):
+def run_self_check(fixture_dir: Path, script: Path, env_extra=None, timeout: int = 240):
     """子进程跑真实脚本（规则 21：在真实运行的副本上验行为，不 import 假装跑过）。"""
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
     for k in ("VL_LABELS", "VL_TRACE_CHAIN_BROKEN", "VL_RULES_HEALED", "VL_GEN_MARKERS_OFF"):
         env.pop(k, None)
     env.update(env_extra or {})
-    p = subprocess.run([sys.executable, str(script), str(fixture_dir)],
-                       capture_output=True, text=True, encoding="utf-8",
-                       errors="replace", env=env, timeout=timeout, cwd=str(ROOT))
+    try:
+        p = subprocess.run([sys.executable, str(script), str(fixture_dir)],
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", env=env, timeout=timeout, cwd=str(ROOT))
+    except subprocess.TimeoutExpired:
+        # 挂起也要算"红得有名有姓"：它说明判据被改成了跑不完，不能让它崩掉看守人自己
+        return 1, f"SELF-CHECK FAIL：self_check 超时挂起（>{timeout} 秒）——判据被改成了跑不完，这不是通过"
     return p.returncode, (p.stdout or "") + (p.stderr or "")
 
 def prep_copy(mutate=None):

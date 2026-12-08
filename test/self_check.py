@@ -99,7 +99,38 @@ for c in f["clones_human"]:
         dup_msg.append(f"span={c['span']} 但成员行数={sorted(lens)}（{c['id']}）")
 check("同一簇内不重复报同一段，且每条行数 == span", dup_ok, "; ".join(dup_msg[:3]))
 
-check("出厂语法门（产品沙盘 JS 可编译）", f.get("_gate") == [], str(f.get("_gate")))
+check("出厂语法门（产品沙盘 JS 可编译）",
+      isinstance(f.get("_gate"), dict) and f["_gate"].get("status") == "ran"
+      and f["_gate"].get("fails") == [], str(f.get("_gate")))
+
+
+def _gate_without_node():
+    """把 PATH 清空再调语法门：要的是「没跑成 + 原因」，不是崩。"""
+    p = Path(tempfile.mkdtemp()) / "page.html"
+    p.write_text("<script>const a = 1;</script>", encoding="utf-8")
+    old = os.environ.get("PATH", "")
+    try:
+        os.environ["PATH"] = ""
+        try:
+            return vibe_lens.js_gate(p)
+        except Exception as e:  # 崩掉本身就是被断言的失败，不往上报
+            return f"THREW {type(e).__name__}"
+    finally:
+        os.environ["PATH"] = old
+
+
+_g_no_node = _gate_without_node()
+check("没装 node 时语法门说「没跑成」而不是崩",
+      isinstance(_g_no_node, dict) and _g_no_node.get("status") == "missing"
+      and "node" in (_g_no_node.get("reason") or ""), str(_g_no_node))
+
+_bad_page = Path(tempfile.mkdtemp()) / "bad.html"
+_bad_page.write_text("<script>const a = ;</script>", encoding="utf-8")
+_g_bad = vibe_lens.js_gate(_bad_page)
+check("语法门抓得住坏 JS（status=ran + fails 非空）",
+      isinstance(_g_bad, dict) and _g_bad.get("status") == "ran"
+      and len(_g_bad.get("fails") or []) == 1, str(_g_bad))
+
 
 # ---- TS/JS 探测器（池 4）：换一门语言，判据一个都不动 ----
 # 为什么先写这一段：Dart 能用档是"读 pubspec + lib/"，TS 是另一套读法（package.json + src/、
@@ -1673,8 +1704,79 @@ _ph = vibe_lens.scan(_ph_root, _ph_out, analyze=False,
                      labels_path=_dtmp() / "phl.json", rules_path=_dtmp() / "phr.json")
 _ph_page = (_ph_out / "phrepo-map.html").read_text(encoding="utf-8")
 check("源码里写着占位符（__DATA__）也不会把页面脚本弄坏（单次替换，不是链式 replace）",
-      _ph.get("_gate") == [] and "const marker = " in _ph_page and _ph_page.count("const G = {") == 1,
+      (_ph.get("_gate") or {}).get("status") == "ran" and (_ph.get("_gate") or {}).get("fails") == []
+      and "const marker = " in _ph_page and _ph_page.count("const G = {") == 1,
       f"gate={_ph.get('_gate')}")
+
+# ---- 改动体检（P3）：两次提交之间动了什么 ----
+# 问题来自"贴近 code review 的那一半"：diff 能给分组数字，但说不出"这次碰了枢纽 / 新长死码 / 越没越红线"。
+# 夹具：真建一个 git 仓，提交两次，第二次删一个死码、加一个新死码、改一个枢纽、加一个测试。
+_aud_root = Path(tempfile.mkdtemp()) / "audrepo"
+(_aud_root / "lib").mkdir(parents=True)
+(_aud_root / "test").mkdir()
+(_aud_root / "pubspec.yaml").write_text("name: audrepo\n", encoding="utf-8")
+(_aud_root / "lib" / "hub.dart").write_text("String hub() => 'H';\n", encoding="utf-8")
+for i in range(10):      # 扇入 10 = 枢纽（HUB_FANIN）
+    (_aud_root / "lib" / f"user{i:02d}.dart").write_text(
+        "import 'hub.dart';\nString u%d() => hub();\n" % i, encoding="utf-8")
+(_aud_root / "lib" / "main.dart").write_text(
+    "import 'user00.dart';\nvoid main() { u0(); }\n", encoding="utf-8")
+(_aud_root / "lib" / "old_dead.dart").write_text("String gone() => 'x';\n", encoding="utf-8")
+
+
+def _git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+
+
+_git(_aud_root, "init", "-q")
+_git(_aud_root, "config", "user.email", "t@t")
+_git(_aud_root, "config", "user.name", "t")
+_git(_aud_root, "add", "-A")
+_git(_aud_root, "commit", "-q", "-m", "first")
+_aud_out = _dtmp() / "aud1"
+_aud_prev = vibe_lens.scan(_aud_root, _aud_out, analyze=False,
+                           labels_path=_dtmp() / "al1.json", rules_path=_dtmp() / "ar1.json")
+(_aud_root / "lib" / "old_dead.dart").unlink()
+(_aud_root / "lib" / "new_dead.dart").write_text("String fresh() => 'y';\n", encoding="utf-8")
+(_aud_root / "lib" / "hub.dart").write_text("String hub() => 'H2';\n", encoding="utf-8")
+(_aud_root / "test" / "hub_test.dart").write_text(
+    "import 'package:audrepo/hub.dart';\nvoid main() { hub(); }\n", encoding="utf-8")
+_git(_aud_root, "add", "-A")
+_git(_aud_root, "commit", "-q", "-m", "second")
+_aud_out2 = _dtmp() / "aud2"
+_aud = vibe_lens.scan(_aud_root, _aud_out2, analyze=False,
+                      labels_path=_dtmp() / "al2.json", rules_path=_dtmp() / "ar2.json",
+                      diff_path=_aud_out / "findings.json")
+_audit = ((_aud.get("diff") or {}).get("audit") or {})
+check("改动体检能跑：两次快照之间算得出改了哪些文件",
+      _audit.get("available") is True and _audit.get("changed", {}).get("total") == 4,
+      str(_audit.get("changed")))
+check("体检点名「碰了哪个枢纽」（不是只说改了 N 个文件）",
+      [h["file"] for h in _audit.get("hubs_touched") or []] == ["lib/hub.dart"], str(_audit.get("hubs_touched")))
+check("体检分清「新长的死码」与「消掉的死码」",
+      [d["file"] for d in (_audit.get("dead") or {}).get("new") or []] == ["lib/new_dead.dart"]
+      and [d["file"] for d in (_audit.get("dead") or {}).get("cleared") or []] == ["lib/old_dead.dart"],
+      str(_audit.get("dead")))
+check("分类按「文件在不在盘上」判删除，文档/配置不混进产品（这次：产品 2 / 测试 1 / 删除 1）",
+      (_audit.get("changed") or {}).get("product") == 2
+      and (_audit.get("changed") or {}).get("deleted") == 1,
+      str(_audit.get("changed")))
+check("体检报「测试动没动」（这次动了）", (_audit.get("changed") or {}).get("tests") == 1,
+      str(_audit.get("changed")))
+_aud_line = _audit.get("headline") or ""
+check("体检给人话标题（含枢纽与死码，不是一堆键名）",
+      "枢纽" in _aud_line and "死码" in _aud_line, _aud_line)
+_aud_same = vibe_lens.scan(_aud_root, _dtmp() / "aud3", analyze=False,
+                           labels_path=_dtmp() / "al3.json", rules_path=_dtmp() / "ar3.json",
+                           diff_path=_aud_out2 / "findings.json")
+_audit2 = ((_aud_same.get("diff") or {}).get("audit") or {})
+check("同一棵树重扫：体检说「没有改动」而不是编一段",
+      _audit2.get("available") is False and "同一棵树" in (_audit2.get("why") or ""), str(_audit2))
+_story2 = vibe_lens.diff_story({"same_tree": False, "verdict": "无变化", "totals": {"improved": 0, "worsened": 0},
+                                "clones": {"resolved": [], "new": [], "kept": 0, "grew": False}})
+check("树变了但发现没变时，标题不许说「同一棵树」（那是两件事）",
+      "树变了" in _story2["headline"], _story2["headline"])
 
 print("=" * 40)
 if failures:

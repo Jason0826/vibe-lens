@@ -50,8 +50,12 @@ def main(argv=None):
         dest = out / f"{parts[0].upper()}-{parts[1]}.html"
         dest.write_text(html, encoding="utf-8")
         gate = vibe_lens.js_gate(dest)
-        print(f"脸 {face} -> {dest.name}  语法门 {'PASS' if not gate else 'FAIL ' + '; '.join(gate)}")
-        if gate:
+        # js_gate 返回 {status,fails,reason}：没跑成（missing/failed）也算不过——不能把"没跑"当通过
+        fails = list(gate.get("fails") or [])
+        if gate.get("status") != "ran":
+            fails.append(gate.get("reason") or f"语法门没跑成（{gate.get('status')}）")
+        print(f"脸 {face} -> {dest.name}  语法门 {'PASS' if not fails else 'FAIL ' + '; '.join(fails)}")
+        if fails:
             return 1
     print(f"数据: {findings['repo']} | 三胞胎生成完毕 {now}")
     return 0
