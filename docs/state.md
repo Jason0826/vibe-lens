@@ -1,6 +1,6 @@
 # state.md — vibe-lens 接手须知
 
-> 最后核对：2026-12-08 15:40 · **v0.6.7 + 设计稿九篇**（docs/design/：候选池里未实现的每一件都有不可逆决定与验收线）
+> 最后核对：2026-12-08 17:1x · **v0.6.8 + 设计稿九篇**（docs/design/：候选池里未实现的每一件都有不可逆决定与验收线）
 
 ## 新会话怎么开工（先读这三段，其余按需）
 
@@ -181,9 +181,9 @@ tag `v0.1.1`。
 ## 判据与命令
 
 ```powershell
-python src/vibe_lens.py --version      # vibe-lens 0.6.7（版本号只在代码里声明一次）
+python src/vibe_lens.py --version      # vibe-lens 0.6.8（版本号只在代码里声明一次）
 python -m compileall -q src test       # 语法
-python test/self_check.py              # 209 项 / 13–20 秒（含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 假 tsc / 假眼线 / Python 夹具）
+python test/self_check.py              # 210 项 / 13–20 秒（含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 假 tsc / 假眼线 / Python 夹具）
 python test/mutate_check.py            # 7 变异必须全红（活的判据看守，约 105–270 秒随负载）
 python src/vibe_lens.py --repo .                          # 自审（产物进 out/vibe-lens/，标注/规则用自己的家）
 python src/vibe_lens.py --repo . --diff out\vibe-lens\findings.json   # 自审 + 改动体检（这次动了什么）
