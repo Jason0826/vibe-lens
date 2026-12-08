@@ -1,6 +1,6 @@
 # state.md — vibe-lens 接手须知
 
-> 最后核对：2026-12-08 00:35 · **v0.6.5**（眼线真的跑起来了：gitleaks / semgrep / npm audit 装了就跑，结果进同一份 findings）
+> 最后核对：2026-12-08 08:30 · **v0.6.6**（P2 自审：Python 探测器 + compileall 眼线——它终于能审自己，产品代码 0 死码）
 
 ## 新会话怎么开工（先读这三段，其余按需）
 
@@ -22,6 +22,15 @@
 - **一个表示**：同一件事只留一处表示，引入新表示时旧表示同一次退场
 
 ## 现在到哪了
+
+**v0.6.6（2026-12-08）**：**P2 自审**。以前扫自己是"0 个产品文件"，现在有了 Python 探测器
+（`pyproject.toml` + src-layout；`__main__` 守卫算入口，不靠文件名）+ `python -m compileall` 眼线
+（**只声称语法**，不冒充类型）。自审例外：`--repo .` 时 out/·labels/·rules/ 是自己的家，
+`guard_paths` 只对自己放行（别的仓照旧拒绝）。顺手修两个真问题（都是自审照出来的）：
+① `build_faces.py` 是模块级代码，import 即执行还写盘 → 收进 `main()` + 守卫；
+② `--repo .` 时 `Path(".").name` 为空，产物掉进 `out/` 根 → 先 resolve。
+自审数字（08:24）：48 源文件 / 5 包（3 个夹具包 + 本仓 2 个 py）/ **产品代码 0 死码**，
+8 孤儿 + 3 传递 + 1 仅测试 + 4 克隆全在 testdata（故意的）。自检 190 → **199 项**。
 
 **v0.6.5（2026-12-08）**：**眼线真的跑起来了**（P1 第二刀）。v0.6.2 只探测+报缺，这一版接执行：
 gitleaks（密钥，离线 + `--redact`，**按源码根扫**——全盘含 .git 对象 3.7 万文件、>2 分钟）、
@@ -139,19 +148,22 @@ tag `v0.1.1`。
 1. **P1 多眼聚合**（逻辑/安全）：**两刀都完成了**——v0.6.2 探测+报缺、v0.6.5 装了就跑
    （gitleaks / semgrep / npm audit）。还差 **eslint**（要仓内配置，soulbridge 没有 eslint 配置，
    接了也是 installed 待配置）；**P1 可以算收口**，除非你要我接 eslint。
-2. **P2 自审**：给产品自己补 Python 探测器（现在扫自己是 0 个产品文件，看到的全是夹具）。
-3. **P3 改动体检**：算 diff 的宏观形状（碰了哪些枢纽 / 新死码 / 越红线 / 碰生成物 / 测试没动）。
+2. ~~**P2 自审**~~ **已完成（v0.6.6）**：Python 探测器 + compileall 眼线 + 自审例外；
+   顺手修了 `build_faces.py` 的模块级副作用与 `--repo .` 的产物落点。下一件是 P3。
+3. **P3 改动体检**：算 diff 的宏观形状（碰了哪些枢纽 / 新死码 / 越红线 / 碰生成物 / 测试动没动）。
 4. 挂账：`dead_references` 只扫本包；**CI 没接**（要先在 docker/act 干跑一次）；
-   **`js_gate` 在没装 node 的机器上会崩**（`_sp.run(["node"...])` 没兜 FileNotFoundError——
-   自检里"藏起 node"的那条用例因此改成只遮 which；真机上 node 缺失时 CLI 会 traceback）。
+   **`js_gate` 在没装 node 的机器上会崩**（`_sp.run(["node"...])` 没兜 FileNotFoundError）；
+   **testdata 夹具会被自审当成产品代码扫进来**（现在靠"它们本来就在 testdata/ 下、一眼能认"，
+   没做排除——排除是产品规则，要做就得带"跳过了哪些目录"的报数）。
 
 ## 判据与命令
 
 ```powershell
-python src/vibe_lens.py --version      # vibe-lens 0.6.5（版本号只在代码里声明一次）
+python src/vibe_lens.py --version      # vibe-lens 0.6.6（版本号只在代码里声明一次）
 python -m compileall -q src test       # 语法
-python test/self_check.py              # 190 项 / 13–20 秒（含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 假 tsc / 假眼线夹具）
-python test/mutate_check.py            # 7 变异必须全红（活的判据看守，约 105–215 秒随负载）
+python test/self_check.py              # 199 项 / 13–20 秒（含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 假 tsc / 假眼线 / Python 夹具）
+python test/mutate_check.py            # 7 变异必须全红（活的判据看守，约 105–220 秒随负载）
+python src/vibe_lens.py --repo .                          # 自审（产物进 out/vibe-lens/，标注/规则用自己的家）
 python src/vibe_lens.py --repo ..\koi --no-analyze          # Dart：139 文件 / 待处理 3（结构性环 11 单列）
 python src/vibe_lens.py --repo ..\soulbridge --no-analyze   # TS：37 源文件 / 待处理 3 / 包外 166（12 接进图）
 python src/vibe_lens.py --repo ..\koi --semgrep-config <规则.yml>   # 眼线：dart analyze + gitleaks + semgrep
@@ -169,15 +181,15 @@ python eval/precision.py --repo soulbridge --json                               
 
 ## 基线（带取数时刻，会漂——**引用前先重扫**）
 
-2026-12-08 00:28 扫 koi：**139 源文件 / 0 孤儿 / 0 传递死码 / 1 仅脚本引用
+2026-12-08 08:30 扫 koi：**142 源文件 / 0 孤儿 / 0 传递死码 / 1 仅脚本引用
 （`engine_command.dart`——`ui/tool/supervisor_smoke.dart` 在用）/ 0 仅测试引用 /
 6 人工克隆簇（一起改 2 + 各自演进 4）+ 1 生成物簇 / 生成物文件 2 个 / 22 板块（职责标注 16/22）/
-结构标识 待处理 **3**（1 文件环 + 2 枢纽 `core/failure.dart` 13、`plugin_loader` 10）+ 已认领 4
-+ **结构性环 11 条单列**（父子 6 + 组装根接线 5，`rules.structural_cycles`）
+结构标识 待处理 **4**（1 文件环 + 3 枢纽 `core/failure.dart` 15、`core/ports/source_runtime.dart` 11、`plugin_loader` 10）+ 已认领 4
++ **结构性环 13 条单列**（父子 6 + 组装根接线 5，`rules.structural_cycles`）
 + **空洞认领 1（A4：`koi_client.dart` 扇入已掉到 10 以下）** / verdict **stale** /
-2 条红线 0 违规 / 只读审计 **377 文件指纹** / 包外源文件 **90**：0 个接进图、90 个自成一体 /
+2 条红线 0 违规 / 只读审计 **382 文件指纹** / 包外源文件 **91**：0 个接进图、91 个自成一体 /
 沙盘内嵌 1.5 MB**。**健康摘要**：死码 1 · 重复 6 簇（一起改 2 / 各走各的 4）·
-结构 3 处（红线 0 / 环 1 / 枢纽 2）。
+结构 4 处（红线 0 / 环 1 / 枢纽 3）。
 **眼线基线（2026-12-08 00:2x，本机 gitleaks 8.30.1 + semgrep 1.188.0 + dart/tsc）**：
 `--semgrep-config <eval 临时规则>` → **26 条**（空 catch；两次能力项共享同一次运行）；
 gitleaks **0 条**（139 个文件）；dart analyze **0 条**；npm audit 不适用（Dart 仓）。
@@ -185,8 +197,8 @@ gitleaks **0 条**（139 个文件）；dart analyze **0 条**；npm audit 不�
 **v0.6.3 → v0.6.4 的差（待处理 12→3、环 10→1、死码 仅测试→仅脚本）是判据改的**（新口径），
 不是 koi 改的；12-06 → 12-08 的 124→139 文件那一段来自 koi 自己的提交。
 
-**精确率基线（2026-12-08 00:31，`python eval/precision.py --repo <仓>`）**：koi 10 条开放发现全标完
-→ 死码 1/1、克隆 **5/6**、环 0/1、枢纽 2/2（**真 8/10**）；soulbridge 7 条 → 死码 0/1、克隆 1/3、
+**精确率基线（2026-12-08 08:30，`python eval/precision.py --repo <仓>`）**：koi 11 条开放发现全标完
+→ 死码 1/1、克隆 **5/6**、环 0/1、枢纽 3/3（**真 9/11**）；soulbridge 7 条 → 死码 0/1、克隆 1/3、
 枢纽 3/3（**真 4/7**）。标注集在 `eval/labels/koi.json`、`eval/labels/soulbridge.json`（键是发现的
 稳定身份；每条带 why/by/at）。**引用前重跑**；`precision.py` 在标注没跟上时退出码 1。
 
@@ -197,6 +209,12 @@ gitleaks **0 条**（139 个文件）；dart analyze **0 条**；npm audit 不�
 core/src ↔ storage，都是父子/内核类型共享）/ 包外 **166**：**12 个接进图**、154 个自成一体 /
 只读审计 **263 文件指纹** / `verdict` 未声明（还没立红线）。
 **眼线**：tsc **0 条**、gitleaks **0 条**（37 个文件）、npm audit（`--eyes-net`）**0 条**、semgrep 缺规则配置。
+
+**自审基线（2026-12-08 08:24，`python src/vibe_lens.py --repo .`）**：**48 源文件 / 5 个包**——
+3 个夹具包（`demo_sick` 25、`fixture_app` 7、`@tsfix/app` 12、`@tsfix/core` 2）+ **本仓 `vibe-lens` 2 个 py
+文件**（`src/vibe_lens.py` + `src/faces/build_faces.py`，`test/` 与 `eval/` 分别是测试/脚本目录）。
+**产品代码 0 死码**；8 孤儿 + 3 传递死码 + 1 仅测试引用 + 4 克隆簇**全部在 `testdata/` 里**（夹具，
+故意埋的刻度）。眼线：`python -m compileall` 0 条。这是"自己审自己"第一次给出可读的数字。
 
 两个"该谁处理"的活口，新会话可直接接着做（都属于 koi 侧，不是 vibe-lens 的 bug）：
 

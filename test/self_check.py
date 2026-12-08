@@ -1600,6 +1600,82 @@ check("npm audit 默认不跑（要联网）：installed + 说清要 --eyes-net"
       _netcaps["deps.vuln"]["status"] == "installed" and "--eyes-net" in _netcaps["deps.vuln"]["detail"],
       str(_netcaps.get("deps.vuln")))
 
+# ---- Python 探测器（P2 自审：产品自己也是一门语言）----
+# 现在扫自己 0 个产品文件（只认 Dart/TS 标记），P2 的目标是"它能把 vibe-lens 自己列进 findings"。
+# 夹具用一个最小 src-layout 仓：入口 + 被引用 + 孤儿 + 测试，四种状态都要分得清。
+_py_root = Path(tempfile.mkdtemp()) / "pyfix"
+(_py_root / "src").mkdir(parents=True)
+(_py_root / "test").mkdir()
+(_py_root / "pyproject.toml").write_text('[project]\nname = "pyfix"\nversion = "0.0.0"\n', encoding="utf-8")
+(_py_root / "src" / "main.py").write_text(
+    "from helper import go\n\nif __name__ == '__main__':\n    go()\n", encoding="utf-8")
+(_py_root / "src" / "helper.py").write_text("def go():\n    return 1\n", encoding="utf-8")
+(_py_root / "src" / "orphan.py").write_text("def nobody():\n    return 2\n", encoding="utf-8")
+(_py_root / "test" / "test_helper.py").write_text(
+    "from helper import go\n\ndef test_go():\n    assert go() == 1\n", encoding="utf-8")
+_pyout = _dtmp() / "pyout"
+_pyf = vibe_lens.scan(_py_root, _pyout, analyze=False,
+                      labels_path=_dtmp() / "pl.json", rules_path=_dtmp() / "pr.json")
+check("Python 仓被认出来了：语言 py / 源码根 src / 包名取自 pyproject",
+      _pyf["languages"] == ["py"] and _pyf["totals"]["source_files"] == 3
+      and _pyf["per_package"][0]["name"] == "pyfix",
+      f'{_pyf["languages"]} {_pyf["totals"]} {[p["name"] for p in _pyf["per_package"]]}')
+_py_graph = json.loads((_pyout / "graph.json").read_text(encoding="utf-8"))
+_py_edges = {(e["source"], e["target"]) for e in _py_graph["edges"]}
+check("Python 的 import 成边（from helper import go → src/helper.py）",
+      ("src/main.py", "src/helper.py") in _py_edges, str(sorted(_py_edges)))
+check("带 __main__ 守卫的文件是入口，被它引用的不算死码",
+      _pyf["totals"]["reachable_from_main"] == 2
+      and "src/helper.py" not in _pyf["orphans"] + _pyf["test_only"],
+      f'reachable={_pyf["totals"]["reachable_from_main"]} orphans={_pyf["orphans"]}')
+check("没人 import 的 Python 文件被点名成孤儿",
+      _pyf["totals"]["orphans"] == 1 and _pyf["orphans"] == ["src/orphan.py"],
+      str(_pyf["orphans"]))
+check("test/ 是测试目录，不算产品文件（也不进图上节点）",
+      all(not f.startswith("test/") for f in _pyf["files"]), str(_pyf["files"]))
+
+# Python 的独立眼线：python -m compileall 报语法错（带 file:line）
+_pybad_root = Path(tempfile.mkdtemp()) / "pybad"
+(_pybad_root / "src").mkdir(parents=True)
+(_pybad_root / "pyproject.toml").write_text('[project]\nname = "pybad"\n', encoding="utf-8")
+(_pybad_root / "src" / "broken.py").write_text("def f(:\n    pass\n", encoding="utf-8")
+_pybad = vibe_lens.scan(_pybad_root, _dtmp() / "pybadout", analyze=True,
+                        labels_path=_dtmp() / "pbl.json", rules_path=_dtmp() / "pbr.json")
+_pyeye = [x for x in _pybad.get("analyzer_findings") or [] if x.get("tool") == "python -m compileall"]
+check("Python 眼线跑 compileall：语法错带 file:line，不是一句「没报」",
+      bool(_pyeye) and _pyeye[0].get("file") == "src/broken.py" and _pyeye[0].get("line") == 1,
+      str(_pyeye[:1]))
+_pybad_caps = {c["key"]: c for c in _pybad.get("capabilities") or []}
+check("Python 仓的能力清单不说谎：类型/语法那项写着 python -m compileall 跑过",
+      _pybad_caps.get("logic.types", {}).get("status") == "ran"
+      and "compileall" in json.dumps(_pybad_caps.get("logic.types"), ensure_ascii=False),
+      str(_pybad_caps.get("logic.types")))
+
+# 自审例外：边界 6 的只读约束是给**别人的仓**的；对自己（VIBE_HOME）不设——
+# 否则 --repo . 会连自己的 labels/ out/ 都不许写，自审根本跑不起来。
+try:
+    vibe_lens.guard_paths(ROOT, out_dir=ROOT / "out" / "_probe",
+                          labels_path=ROOT / "labels" / "x.json")
+    _self_ok = True
+except ValueError:
+    _self_ok = False
+check("自审例外：对自己的 out/ · labels/ 不设只读约束（--repo . 能跑）", _self_ok)
+
+# 占位符不能在自己注入的内容里再被替换一次（自审时真踩过：本仓 template.html 源码里就写着 __DATA__，
+# 链式 replace 把注入的 JSON 截断成 "Unexpected identifier" —— 页面整页空白）
+_ph_root = Path(tempfile.mkdtemp()) / "phrepo"
+(_ph_root / "lib").mkdir(parents=True)
+(_ph_root / "pubspec.yaml").write_text("name: phrepo\n", encoding="utf-8")
+(_ph_root / "lib" / "main.dart").write_text(
+    'void main() {}\nconst marker = "__DATA__";\nconst m2 = "__STAMP__";\n', encoding="utf-8")
+_ph_out = _dtmp() / "phout"
+_ph = vibe_lens.scan(_ph_root, _ph_out, analyze=False,
+                     labels_path=_dtmp() / "phl.json", rules_path=_dtmp() / "phr.json")
+_ph_page = (_ph_out / "phrepo-map.html").read_text(encoding="utf-8")
+check("源码里写着占位符（__DATA__）也不会把页面脚本弄坏（单次替换，不是链式 replace）",
+      _ph.get("_gate") == [] and "const marker = " in _ph_page and _ph_page.count("const G = {") == 1,
+      f"gate={_ph.get('_gate')}")
+
 print("=" * 40)
 if failures:
     print(f"SELF-CHECK FAIL：{len(failures)} 项不过 -> {failures}")

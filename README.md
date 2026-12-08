@@ -44,6 +44,9 @@ python src/vibe_lens.py --repo <路径>                          # dart analyze 
 python src/vibe_lens.py --repo <路径> --semgrep-config rules.yml  # semgrep 要你给规则（本工具不联网拉规则）
 python src/vibe_lens.py --repo <路径> --eyes-net               # 允许 npm audit 查 registry（默认不替你联网）
 #   跑不成就写"跑了但没跑成"，绝不冒充"0 条"；没装的说 missing 并给装法
+
+# 自审（它审自己）：只读约束只给别人的仓，`--repo .` 时 out/ labels/ rules/ 是自己的家
+python src/vibe_lens.py --repo .
 ```
 
 对目标仓库**只读**；产物（沙盘 HTML + findings.json + graph.json）都写在 vibe-lens 自己家。
@@ -378,14 +381,15 @@ v0.6.4 修完口径后重测（23:3x，标注集跟着发现一起收敛）：
 
 | 能力清单 v0.1 | **第三方工具不进包，装了我才用**（用户拍板）：`findings.capabilities` 每项一个 `status`——`ran`（这一轮真跑了）/ `installed`（装了但执行还没接上）/ `missing`（没装，带装法）。覆盖类型错误（dart analyze / tsc）、逻辑味道与危险 API（semgrep）、硬编码密钥（gitleaks）、依赖漏洞（npm audit）。探测只看本机 PATH 与仓内 `node_modules`，**不联网、不 npx、不自动装**；没装就报缺哪块，绝不给一个"0 条"让人猜成"查过没问题"。终端小表 + 沙盘右栏「能力清单」段 + 健康摘要备注点名缺的项数 + 开工单一行。狗粮（2026-12-07）：koi 4 项（跑过 1 / 缺 3）、soulbridge 5 项（已装待接 2 / 缺 3）。自检 153 → 157 项。**不做"装了就跑"**（执行接入归 P1） | ✅ 2026-12-07（`803d6ab`） |
 | 眼线执行 v0.1 | **装了就跑**（P1 第二刀）：gitleaks（密钥，离线 + `--redact`，**按源码根扫**不扫 .git）、semgrep（`--semgrep-config` 指规则，本工具不联网拉）、npm audit（`--eyes-net` 才联网）。结果归一成 `file:line:code` 进同一份 findings；跑不成（退出码异常 / 没报告 / JSON 坏）= `failed`，绝不冒充 0 条；`.cmd` 包装（npm）经 `cmd /c` 调。实测：koi gitleaks 139 文件 0 条、semgrep（eval 临时规则）26 条、soulbridge npm audit 0 条。自检 180 → 190 项 | ✅ 2026-12-08 |
+| 自审 v0.1 | **它终于能审自己**（P2）：Python 探测器（pyproject + src-layout，`__main__` 守卫算入口）+ `python -m compileall` 眼线（**只声称语法**，不冒充类型检查）。自审例外：`--repo .` 时 out/·labels/·rules/ 是自己的家，只读约束只给别人的仓。顺手修两个真问题：`build_faces.py` 模块级代码（import 即执行）收进 `main()`、`--repo .` 时产物掉进 `out/` 根（`Path(".").name` 为空）。实测本仓 48 源文件 / 5 包：**产品代码 0 死码**，所有死码与克隆都在 testdata 夹具里。自检 190 → 199 项 | ✅ 2026-12-08 |
 | 精确率评测 v0.1 | **"报得准"要有数**：`eval/precision.py` + `eval/labels/<仓>.json`——每条开放发现标「真 / 假 / 判不了」+ 依据 + 署名 + 时间，按 kind 分开算精确率（四种主张不同，**不合并总分**，规则 51）；没标注的不算通过；发现没了而标注还在 = 陈旧标注，点名。koi 18 条 / soulbridge 9 条全标完：koi 死码 0/1 · 克隆 4/5 · 环 0/10 · 枢纽 2/2（真 6/18），soulbridge 0/1 · 1/3 · 0/2 · 3/3（真 4/9）。读数是"下一件做什么"：环这一栏目前是噪声（父板块当杂项桶 / 内核与组装根同目录 / 页面互跳）、克隆要看语义（门面与迁移快照不算重复）。顺手标出三处口径缺口（side 脚本引用者、dead_references 同名误配、板块环粒度）。自检 157 → 170 项；变异两次证有牙 | ✅ 2026-12-07 |
 | 口径修正 v0.1 | **评测反哺判据**（P0 收尾）：① 脚本（`tool/` · `bin/` · `scripts/`）的 import 也算引用者，死码多一档 `script_only`（脚本是活代码的弱证据，单列不混进测试档）；② `dead_references` 对 import 行做解析校验，同名不同目录不再误配（字符串/脚本路径里的名字照旧算）；③ 新增 `cycle_shape`：板块环分「结构性」（父子板块 / 组装根接线）与「真缠绕」，结构性环单列不进待处理、但不消失，真缠绕照旧给断点候选——反证过"两个文件互引不算结构性"。实测 koi 待处理 **12 → 3**、soulbridge **5 → 3**；精确率 **koi 6/18 → 7/9、soulbridge 4/9 → 4/7**（假发现变真、噪声退场）。形状 `SCHEMA_VERSION` 5→6（旧产物拒比）；自检 170 → 180 项，变异 7/7 | ✅ 2026-12-07 |
 
 ## 自检
 
 ```powershell
-python src/vibe_lens.py --version   # vibe-lens 0.6.5（唯一权威在 src/vibe_lens.py 的 VERSION）
-python test/self_check.py    # 190 项断言 / 13–20 秒（2026-12-08 实测；含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 假 tsc / 假眼线夹具）
+python src/vibe_lens.py --version   # vibe-lens 0.6.6（唯一权威在 src/vibe_lens.py 的 VERSION）
+python test/self_check.py    # 199 项断言 / 13–20 秒（2026-12-08 实测；含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 假 tsc / 假眼线夹具）
 python test/mutate_check.py  # 测试的牙齿：七处变异必须全红 / 约 105–215 秒（随负载波动）
 python eval/precision.py --repo koi   # 精确率：按标注集算每个 kind 的精确率（慢检查，不进 quick-test）
 ```

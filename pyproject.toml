@@ -1,0 +1,19 @@
+[project]
+name = "vibe-lens"
+description = "把仓库变成一张能读的图：死码 / 重复 / 环 / 规则 / 眼线，一个单文件 Python 分析器"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+# 版本**不在这里重复声明**：唯一权威是 src/vibe_lens.py 的 VERSION（定义单点，见 AGENTS.md ②），
+# 构建时由 setuptools 从模块属性里读。
+dynamic = ["version"]
+
+[tool.setuptools]
+py-modules = ["vibe_lens"]
+package-dir = { "" = "src" }
+
+[tool.setuptools.dynamic]
+version = { attr = "vibe_lens.VERSION" }
+
+# 说明：安装器（pip 包 / 入口脚本 / 把 template.html 与 vendor 图库一起打进去）还没做，
+# 属于候选池的发布工程。这里只声明元数据与版本来源，不假装已经可装。

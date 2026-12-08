@@ -3,6 +3,33 @@
 > 给人读的版本账。**版本号只有一个权威**：`src/vibe_lens.py` 的 `VERSION`；
 > 本文件顶部必须与它一致——`test/self_check.py` 每次都会对账，两处各写一遍会当场红。
 
+## [0.6.6] — 2026-12-08
+
+**P2 自审：它终于能审自己了**。以前扫自己是"0 个产品文件"（只认 Dart/TS 标记），看到的全是夹具。
+
+- **Python 探测器**（`PyDetector`，pyproject.toml + src-layout）：`import a.b` / `from .mod import x`
+  两种写法成边；**入口靠 `if __name__ == "__main__"` 守卫**（Python 没有 main.dart 那种单一约定），
+  不靠文件名。`pyproject.toml` 新增，版本用 `dynamic`（**唯一权威仍是 `VERSION`**，不在第二处写一遍）。
+- **Python 眼线**：`python -m compileall`（内置、离线）——它**只声称语法**，不冒充类型检查（Python
+  没有自带类型检查器，mypy/pyright 要装或联网）。能力清单的"类型/语法"项跟着覆盖 py。
+- **自审例外**：边界 6 的只读约束是给**别人的仓**的。`--repo .` 时 out/ · labels/ · rules/ 就是我们
+  自己的家，`guard_paths` 只对自己放行（别的仓照旧拒绝，自检有断言钉住）。
+- **顺手修三个真问题**（都是自审照出来的）：
+  ① `src/faces/build_faces.py` 是模块级代码——import 即执行、还往 out/ 写文件。自扫把它报成孤儿，
+     根因是**没有入口声明**；收进 `main()` + 守卫后成为入口，import 也无副作用。
+  ② `--repo .` 时 `Path(".").name` 是空串，产物掉进 `out/` 根上（真踩过）；`repo` 现在先 `resolve()`。
+  ③ **产物页的占位符只许替换一次**：源码文本自己就可能写着 `__DATA__`（本仓的 `template.html` 就是），
+     链式 `.replace` 会把已注入的 JSON 再替换一遍，页面整页空白（`Unexpected identifier 'built'`）。
+     改成单次 `re.sub`，并加了一条"源码里写占位符也不炸"的断言。
+
+自审实测（2026-12-08 08:32，`python src/vibe_lens.py --repo .`）：48 个源文件 / 5 个包
+（3 个夹具包 25+7+12+2 + 本仓 2 个 py）/ **产品代码（src/）0 死码**；8 孤儿 + 3 传递死码 +
+1 仅测试引用 + 4 克隆簇**全在 testdata 夹具里**（故意埋的刻度）。眼线：compileall 0 条。
+沙盘页三验（正常 / `#selftest` / `#selftest-health`）在自审仓也过了（`src` 卡片 2 文件 3015 行）。
+
+自检 190 → **199 项**（9 条：py 包识别 / import 成边 / `__main__` 入口 / 孤儿 / 测试目录不算产品 /
+compileall 报 file:line / 能力清单覆盖 py / 自审例外只对自己 / 占位符单次替换）。
+
 ## [0.6.5] — 2026-12-08
 
 **眼线真的跑起来了（P1 "装了就跑"）**。v0.6.2 只做探测+报缺，这一版接上执行：

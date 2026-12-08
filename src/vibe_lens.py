@@ -21,7 +21,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # 版本号只在这一处声明：CHANGELOG.md 顶部必须与它一致（self_check 会对账，
 # 防"代码一处、文档一处"的漂移，规则 6/27）。发版时改这里 + CHANGELOG + 打 tag。
-VERSION = "0.6.5"
+VERSION = "0.6.6"
 
 DIRECTIVE_RE = re.compile(r"^\s*(?:import|export|part)\s+['\"]([^'\"]+)['\"]", re.M)
 NAME_RE = re.compile(r"^name:\s*([^\s#]+)", re.M)
@@ -49,6 +49,15 @@ TS_SYMBOL_RE = re.compile(
     r"(?:class|function|const|let|var|interface|type|enum)\s+([A-Za-z_$][\w$]*)", re.M)
 # 根 package.json 的 scripts 里"按路径点名"的入口（node packages/cli/src/cli.ts demo）。
 ROOT_SCRIPT_PATH_RE = re.compile(r"[\w./\\-]+\.(?:[cm]?[jt]sx?|dart)")
+# Python：两种 import 写法都算（import a.b / from .mod import x）；行号按语句起始行算。
+# `from . import x` 也要认——那是最常见的包内相对引用，漏了会把同目录文件报成孤儿。
+PY_IMPORT_RE = re.compile(
+    r"^[ \t]*(?:from[ \t]+(?P<from>[.\w]+)[ \t]+import|import[ \t]+(?P<imp>[.\w]+(?:[ \t]*,[ \t]*[.\w]+)*))",
+    re.M)
+PY_SYMBOL_RE = re.compile(r"^[ \t]*(?:class|def)[ \t]+([A-Za-z_]\w*)", re.M)
+# 入口约定：带 `if __name__ == "__main__"` 守卫的文件就是可执行入口（Python 没有 main.dart 那种单一约定）。
+PY_MAIN_RE = re.compile(r"^[ \t]*if[ \t]+__name__[ \t]*==[ \t]*['\"]__main__['\"]", re.M)
+PY_NAME_RE = re.compile(r"""^[ \t]*name[ \t]*=[ \t]*['"]([^'"]+)['"]""", re.M)
 
 
 class Detector:
@@ -218,7 +227,71 @@ class TsDetector(Detector):
         return None
 
 
-DETECTORS = (DartDetector(), TsDetector())
+class PyDetector(Detector):
+    """Python（P2 自审）：src-layout + pyproject.toml。
+    入口不靠文件名（没有 main.py 这种单一约定），靠 `if __name__ == "__main__"` 守卫——
+    那是这门语言自己的"我是入口"声明（规则 8：语法不推语义，这里用的是语法本身）。"""
+    lang = "py"
+    marker = "pyproject.toml"
+    source_dir = "src"
+    test_dirs = ("test", "tests")
+    side_dirs = ("tool", "scripts", "bin", "eval")
+    exts = (".py",)
+    symbol_re = PY_SYMBOL_RE
+
+    def package_name(self, manifest_text):
+        m = PY_NAME_RE.search(manifest_text)
+        return m.group(1) if m else None
+
+    def imports(self, text):
+        for m in PY_IMPORT_RE.finditer(text):
+            line = text.count("\n", 0, m.start()) + 1
+            if m.group("from"):
+                yield m.group("from"), line
+            else:
+                for mod in m.group("imp").split(","):
+                    mod = mod.strip()
+                    if mod:
+                        yield mod, line
+
+    def resolve(self, f, spec, pkg, name, registry):
+        """相对引用按 Python 的规则数点（. = 当前目录，.. = 上一级）；
+        绝对引用先看 src-layout（src/x.py），再看包根（x.py），最后当外部依赖。"""
+        if spec.startswith("."):
+            dots = len(spec) - len(spec.lstrip("."))
+            base = f.parent
+            for _ in range(dots - 1):
+                base = base.parent
+            rest = spec.lstrip(".")
+            return self._try_mod(base / rest.replace(".", "/")) if rest else None
+        mod = spec.replace(".", "/")
+        for base in (pkg / self.source_dir, pkg):
+            hit = self._try_mod(base / mod)
+            if hit:
+                return hit
+        return None
+
+    def _try_mod(self, base: Path):
+        for c in (base.with_suffix(".py"), base / "__init__.py"):
+            if c.is_file():
+                return c.resolve()
+        return None
+
+    def entries(self, pkg, src_root, hints=()):
+        out = []
+        for f in self.files(src_root):
+            try:
+                if PY_MAIN_RE.search(f.read_text(encoding="utf-8", errors="replace")):
+                    out.append(f.resolve())
+            except OSError:
+                continue
+        return out
+
+    def analyze(self, repo, pkg):
+        return eye_result("python -m compileall", py_compile_check(repo, pkg / self.source_dir))
+
+
+DETECTORS = (DartDetector(), TsDetector(), PyDetector())
 SOURCE_SUFFIXES = tuple(e for d in DETECTORS for e in d.exts)
 MANIFEST_NAMES = tuple(d.marker for d in DETECTORS)
 
@@ -778,11 +851,19 @@ def fingerprint(repo: Path):
 
 # ---------- import 图 ----------
 
+VIBE_HOME = Path(__file__).resolve().parent.parent   # vibe-lens 自己的仓根（"我家"）
+
+
 def guard_paths(repo, out_dir=None, labels_path=None, rules_path=None):
     """产物/标注/规则三类写入面都不许落在被测仓内部（边界 6）。
     唯一判定点：scan() 与 main() 写盘之前都先过这一关——**先校验再写**，
-    否则 `--set-rule --rules <仓内路径>` 会先把文件写进目标仓，再抛错（评审判定：破坏了零写入承诺）。"""
+    否则 `--set-rule --rules <仓内路径>` 会先把文件写进目标仓，再抛错（评审判定：破坏了零写入承诺）。
+
+    例外只有一处（P2 自审）：**被测仓就是 vibe-lens 自己**。那时 out/ · labels/ · rules/ 就是
+    产品自己的家，写它们不是"往别人的仓里写"。只读约束是给别人的仓的，不是给自己的。"""
     repo = Path(repo).resolve()
+    if repo == VIBE_HOME:
+        return
     for what, p in (("产物目录", out_dir), ("标注库", labels_path), ("规则库", rules_path)):
         if p is None:
             continue
@@ -1260,16 +1341,16 @@ TS_DIAG_RE = re.compile(r"^(.*?)\((\d+),(\d+)\): (error|warning) (TS\d+): (.*)$"
 # 用户自己装。本工具只做三件事：探测有没有（不联网、不 npx）、有就跑、**没有就报缺哪一块**。
 # status 三种：ran（这一轮跑过）/ installed（装了但没接入执行）/ missing（没装，带装法）。
 EYE_CATALOG = (
-    {"key": "logic.types", "label": "类型错误", "langs": ("dart", "ts"),
-     "tool": "dart analyze / tsc --noEmit", "probe": ("dart", "tsc"),
-     "hint": "Dart 装 dart SDK；TS 在仓里 npm i -D typescript"},
-    {"key": "logic.smells", "label": "逻辑味道（吞异常 / 空 catch / 相等比较）", "langs": ("dart", "ts"),
+    {"key": "logic.types", "label": "类型 / 语法错误", "langs": ("dart", "ts", "py"),
+     "tool": "dart analyze / tsc --noEmit / python -m compileall", "probe": ("dart", "tsc", "python"),
+     "hint": "Dart 装 dart SDK；TS 在仓里 npm i -D typescript；Python 用内置 compileall（只管语法）"},
+    {"key": "logic.smells", "label": "逻辑味道（吞异常 / 空 catch / 相等比较）", "langs": ("dart", "ts", "py"),
      "tool": "semgrep", "probe": ("semgrep",),
      "hint": "pip install semgrep（规则包另装；本工具只负责调用，不联网拉规则）"},
-    {"key": "security.secrets", "label": "硬编码密钥 / 凭据", "langs": ("dart", "ts"),
+    {"key": "security.secrets", "label": "硬编码密钥 / 凭据", "langs": ("dart", "ts", "py"),
      "tool": "gitleaks", "probe": ("gitleaks",),
      "hint": "装 gitleaks（官方 release 单文件；只读扫描）"},
-    {"key": "security.sast", "label": "危险 API / 注入类问题", "langs": ("dart", "ts"),
+    {"key": "security.sast", "label": "危险 API / 注入类问题", "langs": ("dart", "ts", "py"),
      "tool": "semgrep", "probe": ("semgrep",),
      "hint": "pip install semgrep"},
     {"key": "deps.vuln", "label": "依赖漏洞", "langs": ("ts",),
@@ -1296,6 +1377,7 @@ def capability_report(repo: Path, pkg_defs, langs, analyzer_ran: bool, found_cou
         "semgrep": shutil.which("semgrep") is not None,
         "gitleaks": shutil.which("gitleaks") is not None,
         "npm": shutil.which("npm") is not None,
+        "python": True,        # 我们自己就跑在 Python 上（compileall 一定可用）
     }
     out = []
     for spec in EYE_CATALOG:
@@ -1354,6 +1436,35 @@ def dart_analyze(pkg: Path):
         first = ((r.stdout or r.stderr or "").strip().splitlines() or ["没输出"])[0]
         return None, "failed", f"dart analyze 退出码 {r.returncode}：{first}"
     return items, "ok", None
+
+PY_COMPILE_RE = re.compile(r'File "(.+?)", line (\d+)')
+
+
+def py_compile_check(repo: Path, root: Path):
+    """Python 的独立眼线：`python -m compileall` 抓语法错（离线、内置，不装东西）。
+    **它只声称"语法"**：Python 没有自带类型检查器，mypy/pyright 要么装要么联网——
+    所以这里不冒充"类型没问题"（与 dart analyze / tsc 的差别写在 detail 里）。"""
+    if not root.is_dir():
+        return None, "missing", "没有源码根（src/ 不存在）"
+    try:
+        r = subprocess.run([sys.executable, "-m", "compileall", "-q", str(root)],
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=120)
+    except subprocess.TimeoutExpired:
+        return None, "failed", "python -m compileall 超时（>120 秒）——没跑完，不代表没语法错"
+    items, seen = [], set()
+    for m in PY_COMPILE_RE.finditer((r.stderr or "") + "\n" + (r.stdout or "")):
+        rel = rel_repo(Path(m.group(1)), repo)
+        if rel in seen:
+            continue
+        seen.add(rel)
+        items.append({"file": rel, "line": int(m.group(2)), "severity": "error",
+                      "code": "syntax-error", "message": "语法错误：这个文件根本编译不过"})
+    if r.returncode != 0 and not items:
+        first = ((r.stderr or r.stdout or "").strip().splitlines() or ["没输出"])[0]
+        return None, "failed", f"python -m compileall 退出码 {r.returncode}：{first}"
+    return items, "ok", None
+
 
 def ts_analyze_repo(repo: Path, pkg_defs):
     """tsc --noEmit：TS 的独立眼线，**仓级跑一次**。
@@ -2642,12 +2753,18 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     tpl = (Path(__file__).resolve().parent / "template.html").read_text(encoding="utf-8")
     stamp = json.dumps({"built": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
                         "repo": str(repo)}, ensure_ascii=False)
-    html = (tpl.replace("__DATA__", json.dumps(graph, ensure_ascii=False))
-               .replace("__FINDINGS__", json.dumps(findings, ensure_ascii=False))
-               # 源码是任意文本，必须转义 </ 免得提前闭合 <script>
-               .replace("__SRC__", json.dumps(search, ensure_ascii=False).replace("</", "<\\/"))
-               .replace("__TITLE__", f"{repo.name} 代码沙盘")
-               .replace("__STAMP__", stamp))
+    # **单次替换**：注入的内容自己可能带占位符（源码里就写着 __DATA__——本仓的 template.html 就是），
+    # 链式 .replace 会把已经注入的 JSON 再替换一遍，把字符串截断成语法错误（2026-12-08 自审真踩过）。
+    table = {
+        "__DATA__": json.dumps(graph, ensure_ascii=False),
+        "__FINDINGS__": json.dumps(findings, ensure_ascii=False),
+        # 源码是任意文本，必须转义 </ 免得提前闭合 <script>
+        "__SRC__": json.dumps(search, ensure_ascii=False).replace("</", "<\\/"),
+        "__TITLE__": f"{repo.name} 代码沙盘",
+        "__STAMP__": stamp,
+    }
+    html = re.sub(r"__DATA__|__FINDINGS__|__SRC__|__TITLE__|__STAMP__",
+                  lambda m: table[m.group(0)], tpl)
     (out_dir / f"{repo.name}-map.html").write_text(html, encoding="utf-8")
     findings["_gate"] = js_gate(out_dir / f"{repo.name}-map.html")
     return findings
@@ -2683,7 +2800,8 @@ def main():
                     help=f"共变率看最近多少个提交（默认 {HISTORY_WINDOW}；0 = 不算）")
     args = ap.parse_args()
 
-    repo = Path(args.repo)
+    # 先 resolve：`--repo .` 时 Path(".").name 是空串，产物会掉进 out/ 根上（真踩过）。
+    repo = Path(args.repo).resolve()
     if not repo.is_dir():
         sys.exit(f"仓库不存在: {repo}")
     if args.trace_json and args.trace is None:

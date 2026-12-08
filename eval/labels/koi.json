@@ -1,7 +1,7 @@
 {
   "repo": "koi",
   "schema_version": 1,
-  "labeled_at": "2026-12-08T00:30+08:00",
+  "labeled_at": "2026-12-08T08:30+08:00",
   "labeled_by": "lead",
   "note": "标注的是工具的**建议动作**对不对（不是数字算得对不对）：dead=该删/该接，clone=该抽，cycle=该拆，hub=该认领。标那时 koi HEAD e76b0ec、137 源文件、18 条开放发现。",
   "findings": {
@@ -61,9 +61,15 @@
     },
     "clone|clone-1d48f696388f": {
       "verdict": "true",
-      "why": "emby_runtime 与 live_runtime 的 home/category/detail 三个方法逐字相同（都是 `_adapter(site).xxx(...)` 的转发）。这是同一个接口的样板实现：抽一个基类/混合 `_DelegatingRuntime`（提供 _adapter 与三个转发）能一次去掉两份；改接口签名时也不会漏一个。",
+      "why": "emby_runtime / live_runtime / pan_runtime 的 home/category/detail 三个方法逐字相同（都是 `_adapter(site).xxx(...)` 的转发）。这是同一个接口的样板实现：抽一个基类/混合 `_DelegatingRuntime`（提供 _adapter 与三个转发）能一次去掉三份；改接口签名时也不会漏一个。",
       "by": "lead",
-      "at": "2026-12-08T00:30+08:00"
+      "at": "2026-12-08T08:30+08:00"
+    },
+    "hub|ui/lib/src/core/ports/source_runtime.dart": {
+      "verdict": "true",
+      "why": "源运行时端口（ADR-0008 的接缝）：core 只认识“一种站型能做什么”，实现住在 runtimes/<id>/、由 local_stack 这个组装根注册。扇入大是设计（每个 runtime 实现它、core 按它调用）；改它=改所有站型的契约，确实值得认领。",
+      "by": "lead",
+      "at": "2026-12-08T08:30+08:00"
     }
   }
 }
