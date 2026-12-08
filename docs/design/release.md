@@ -1,5 +1,8 @@
 # 发布工程（候选池 #13）
 
+> **状态：前半已落地（v0.6.14）**：最小 CI（`.github/workflows/ci.yml`，离线门禁 + 夹具精确率基线）+
+> 单文件分发口径；**pip 包仍未做**（不可逆决定 1）。打包命令：`git archive --format=zip -o vibe-lens-<tag>.zip HEAD`。
+
 ## 一句话
 
 让一个陌生人在 5 分钟内跑出第一张图，并且知道"我这台机器缺什么"。
@@ -15,8 +18,9 @@
    核心稳 + 陌生人 5 分钟过线）。今天只把 `pyproject.toml` 保持成"元数据 + 版本来源"，
    **不写构建后端、不假装可装**。
 2. **版本唯一权威**：`src/vibe_lens.py` 的 `VERSION`；tag 与它同号（`--version` 与 CHANGELOG 顶部由自检对账）。
-3. **发布前必须有最小 CI**（边界 18）：GitHub Actions 只跑 `self_check` + `precision`（都是离线、
-   无第三方依赖）；眼线（dart/tsc/semgrep/gitleaks）**不进 CI**——它们取决于本机装了什么，进了就是偶发红。
+3. **发布前必须有最小 CI**（边界 18）：GitHub Actions 只跑 `self_check` + 夹具 `precision` + 牙齿
+   （都是离线、无第三方依赖）；眼线（dart/tsc/semgrep/gitleaks）**不进 CI**——它们取决于本机装了什么，进了就是偶发红。
+   **已落地（v0.6.14）**：`.github/workflows/ci.yml`（3.10/3.12；3.12 跑牙齿）。
 
 ## 数据形状
 

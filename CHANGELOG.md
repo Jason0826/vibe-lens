@@ -3,6 +3,20 @@
 > 给人读的版本账。**版本号只有一个权威**：`src/vibe_lens.py` 的 `VERSION`；
 > 本文件顶部必须与它一致——`test/self_check.py` 每次都会对账，两处各写一遍会当场红。
 
+## [0.6.14] — 2026-12-08
+
+**发布工程第一步：最小 CI + 夹具精确率基线**（#13 前半；后端是单文件分发，design/release.md 不可逆决定 1）。
+
+- `.github/workflows/ci.yml`：Python 3.10 / 3.12 两档——`compileall` + `self_check`；3.12 上再跑**牙齿**
+  （7 变异必须全红）；最后对 `testdata/fixture` 扫一遍 + `eval/precision.py --repo fixture`（4/4，离线可复算）。
+  **眼线不进 CI**（dart/tsc/semgrep/gitleaks 取决于本机装了什么，进了就是偶发红）。
+- `eval/labels/fixture.json`：夹具的 4 条开放发现（2 孤儿 + 1 传递死码 + 1 克隆）标真，带 why/by/at——
+  它们本来就是"尺子上的刻度"，标真是为了给精确率一条**不会漂**的基线。
+- 分发形态不变：单文件源码树（`git archive` 打包），CI 里不做安装步骤，验的就是"解压即跑"。
+
+局部验证（18:35）：`scan testdata/fixture --out <tmp>/fixture` → `precision --repo fixture --out <tmp>` →
+开放发现 4 / 已标 4 / 死码 3/3 / 克隆 1/1 / 退出码 0。自检仍 242 项（只加 CI 与标注，不改判据）。
+
 ## [0.6.13] — 2026-12-08
 
 **运行时透视（候选池 #9）落地**：把"测试真的跑过哪些行"叠到图上——**本工具永不执行目标仓代码**，

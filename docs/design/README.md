@@ -21,7 +21,7 @@
 |---|---|---|
 | [机器接口](machine-interface.md) | #10 | **已实现（v0.6.9）**：`--mcp`，断言在自检「机器接口 8 项」 |
 | [修复工作单](fix-tickets.md) | #7 | **已实现（v0.6.10）**：`tickets.json` + `tickets.md`，断言在自检「修复单 6 项」 |
-| [发布工程](release.md) | #13 | 设计已定；v1 分发形态定为单文件，安装器不做 |
+| [发布工程](release.md) | #13 | **前半已落地（v0.6.14）**：最小 CI（离线门禁 + 夹具精确率）；v1 分发形态 = 单文件，pip 包不做 |
 | [token 级克隆](token-clones.md) | #2 | **已实现（v0.6.11）**：`clones_token` 独立 kind、只报数不劝修；断言在自检「token 克隆 7 项」 |
 | [时间线与热点](timeline-hotspots.md) | #8 | **已实现（v0.6.12）**：`hotspots` = churn ∩ 结论；`timeline` 只在两次快照时说话 |
 | [运行时透视](runtime-coverage.md) | #9 | **已实现（v0.6.13）**：`--coverage` lcov/XML；自己不跑测试；断言在自检「运行时透视 6 项」 |

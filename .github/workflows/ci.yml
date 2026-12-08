@@ -1,0 +1,37 @@
+name: ci
+
+# 最小 CI（边界 18）：只跑**离线、无第三方依赖**的门禁。
+# 眼线（dart/tsc/semgrep/gitleaks）**不进 CI**——它们取决于本机装了什么，进了就是偶发红。
+# 牙齿（mutate）只在 3.12 上跑一次：它本身就是"把实现改坏看检不红"，跑两遍没有额外信息。
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: 语法
+        run: python -m compileall -q src test
+
+      - name: 自检（全部断言）
+        run: python test/self_check.py
+
+      - name: 牙齿（7 变异必须全红 + 哨兵）
+        if: matrix.python == '3.12'
+        run: python test/mutate_check.py
+
+      - name: 精确率（夹具，离线可复算）
+        run: |
+          python src/vibe_lens.py --repo testdata/fixture --no-analyze --out "$RUNNER_TEMP/out/fixture"
+          python eval/precision.py --repo fixture --out "$RUNNER_TEMP/out"

@@ -1,0 +1,30 @@
+{
+  "repo": "fixture",
+  "labeled_at": "2026-12-08T18:35+08:00",
+  "findings": {
+    "dead|lib/dead_a.dart": {
+      "verdict": "true",
+      "why": "夹具里故意埋的孤儿：没有文件 import 它（lib/main.dart 只 import api/store）。删了它，判据就少一个负样本。",
+      "by": "vibe-lens（夹具标注）",
+      "at": "2026-12-08T18:35+08:00"
+    },
+    "dead|lib/orphan.dart": {
+      "verdict": "true",
+      "why": "夹具里第二个孤儿：用来钉「文件自己不算引用」——它内部写自己的名字也不算活着。",
+      "by": "vibe-lens（夹具标注）",
+      "at": "2026-12-08T18:35+08:00"
+    },
+    "dead|lib/dead_b.dart": {
+      "verdict": "true",
+      "why": "夹具里故意埋的传递死码：只被死文件 dead_a 引用，传递链回归断言靠它。",
+      "by": "vibe-lens（夹具标注）",
+      "at": "2026-12-08T18:35+08:00"
+    },
+    "clone|clone-bdac83ca05c4": {
+      "verdict": "true",
+      "why": "夹具里逐字相同的两段（dup_a ↔ dup_b），用来钉克隆的行号回源与共变率口径。",
+      "by": "vibe-lens（夹具标注）",
+      "at": "2026-12-08T18:35+08:00"
+    }
+  }
+}
