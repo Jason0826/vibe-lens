@@ -2061,6 +2061,59 @@ check("非 git 仓：热点写「算不了 + 原因」，不是 0 次",
       and bool((_ng.get("hotspots") or {}).get("why")),
       str(_ng.get("hotspots")))
 
+# ---- 运行时透视（#9）：用户给的 coverage 点亮"跑过"，自己不跑测试 ----
+# 设计稿 docs/design/runtime-coverage.md：工具**永不执行目标仓代码**；没跑过 ≠ 死码；
+# 静态死码 ∩ 跑过 = 动态入口（单列，不进建议删除）。
+_cov_root = Path(tempfile.mkdtemp()) / "covrepo"
+(_cov_root / "lib").mkdir(parents=True)
+(_cov_root / "pubspec.yaml").write_text("name: covrepo\n", encoding="utf-8")
+(_cov_root / "lib" / "main.dart").write_text("import 'used.dart';\nvoid main() { u(); }\n", encoding="utf-8")
+(_cov_root / "lib" / "used.dart").write_text("void u() {}\nvoid extra() {}\n", encoding="utf-8")
+(_cov_root / "lib" / "nobody.dart").write_text("void ghost() {}\n", encoding="utf-8")
+_cov_file = _dtmp() / "lcov.info"
+_cov_file.write_text(
+    "SF:" + str(_cov_root / "lib" / "used.dart") + "\nDA:1,3\nDA:2,0\nend_of_record\n"
+    "SF:" + str(_cov_root / "lib" / "nobody.dart") + "\nDA:1,1\nend_of_record\n", encoding="utf-8")
+_cov_out = _dtmp() / "cov"
+_cov = vibe_lens.scan(_cov_root, _cov_out, analyze=False, labels_path=_dtmp() / "cl.json",
+                      rules_path=_dtmp() / "cr.json", coverage_path=_cov_file)
+_covd = _cov.get("coverage") or {}
+check("coverage 解析成「哪些文件跑过 + 各几行」",
+      _covd.get("available") is True and (_covd.get("files") or {}).get("lib/used.dart", {}).get("covered_lines") == 1
+      and (_covd.get("files") or {}).get("lib/nobody.dart", {}).get("covered_lines") == 1,
+      str(_covd)[:300])
+_node_rt = {n["id"]: n.get("runtime")
+            for n in json.loads((_cov_out / "graph.json").read_text(encoding="utf-8"))["nodes"]}
+check("节点带上 runtime 三态：跑过的 hit、没数据 unknown",
+      _node_rt.get("lib/used.dart") == "hit" and _node_rt.get("lib/nobody.dart") == "hit",
+      str({k: v for k, v in _node_rt.items() if k.startswith("lib/")}))
+check("静态死码 ∩ 运行时跑过 = 动态入口（矛盾单列，不混进孤儿）",
+      [c["file"] for c in (_covd.get("contradictions") or [])] == ["lib/nobody.dart"]
+      and _cov.get("orphans") == ["lib/nobody.dart"],
+      str(_covd.get("contradictions")))
+check("修复单不给「动态入口」开删除单：那张单写清运行时跑过、别急着删",
+      any(t["where"] == "lib/nobody.dart" and "动态入口" in (t.get("why") or "")
+          for t in (json.loads((_cov_out / "tickets.json").read_text(encoding="utf-8")).get("tickets") or [])),
+      str([t for t in json.loads((_cov_out / "tickets.json").read_text(encoding="utf-8")).get("tickets") or []
+           if t["where"] == "lib/nobody.dart"])[:200])
+_nc_out = _dtmp() / "nc"
+_nc = vibe_lens.scan(ROOT / "testdata" / "fixture", _nc_out, analyze=False,
+                     labels_path=_dtmp() / "ncl.json", rules_path=_dtmp() / "ncr.json")
+check("没给 coverage：三态全 unknown，写「没提供」而不是 0% 覆盖",
+      (_nc.get("coverage") or {}).get("available") is False
+      and all(n.get("runtime") == "unknown"
+              for n in json.loads((_nc_out / "graph.json").read_text(encoding="utf-8"))["nodes"]),
+      str(_nc.get("coverage")))
+_bad_cov = _dtmp() / "bad.lcov"
+_bad_cov.write_text("这不是 coverage\n", encoding="utf-8")
+try:
+    vibe_lens.scan(_cov_root, _dtmp() / "bc", analyze=False, labels_path=_dtmp() / "bl.json",
+                   rules_path=_dtmp() / "br.json", coverage_path=_bad_cov)
+    _cov_raised = False
+except ValueError:
+    _cov_raised = True
+check("不认识的 coverage 格式必须抛（不许静默当 0）", _cov_raised)
+
 print("=" * 40)
 if failures:
     print(f"SELF-CHECK FAIL：{len(failures)} 项不过 -> {failures}")

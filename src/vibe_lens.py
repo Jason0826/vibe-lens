@@ -21,7 +21,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # 版本号只在这一处声明：CHANGELOG.md 顶部必须与它一致（self_check 会对账，
 # 防"代码一处、文档一处"的漂移，规则 6/27）。发版时改这里 + CHANGELOG + 打 tag。
-VERSION = "0.6.12"
+VERSION = "0.6.13"
 
 DIRECTIVE_RE = re.compile(r"^\s*(?:import|export|part)\s+['\"]([^'\"]+)['\"]", re.M)
 NAME_RE = re.compile(r"^name:\s*([^\s#]+)", re.M)
@@ -2039,6 +2039,49 @@ def git_changed_files(repo, from_head, to_head):
     return [ln.strip().replace("\\", "/") for ln in (r.stdout or "").splitlines() if ln.strip()], None
 
 
+def _rel_if_inside(p: Path, repo: Path):
+    try:
+        r = p.resolve().relative_to(repo.resolve())
+    except (ValueError, OSError):
+        return None
+    return str(r).replace("\\", "/")
+
+
+def load_coverage(path: Path, repo: Path):
+    """解析**用户给**的 coverage（本工具永不执行目标仓代码，所以不跑测试）。
+    只认两种：lcov（`SF:` / `DA:`）与 coverage.py 的 XML（`<class filename=…>`）。别的格式直接抛。"""
+    p = Path(path)
+    if not p.is_file():
+        raise ValueError(f"coverage 文件不存在：{p}")
+    text = p.read_text(encoding="utf-8", errors="replace")
+    files, fmt = {}, None
+    if "end_of_record" in text or text.lstrip().startswith("SF:"):
+        fmt, cur = "lcov", None
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith("SF:"):
+                cur = _rel_if_inside(Path(line[3:].strip()), repo)
+                if cur:
+                    files.setdefault(cur, {"covered_lines": 0, "total_lines": 0})
+            elif line.startswith("DA:") and cur:
+                try:
+                    _, cnt = line[3:].split(",", 1)
+                    files[cur]["total_lines"] += 1
+                    if int(cnt.split(",")[0]) > 0:
+                        files[cur]["covered_lines"] += 1
+                except ValueError:
+                    continue
+    elif "<coverage" in text:
+        fmt = "coverage.xml"
+        for m in re.finditer(r'<class[^>]*filename="([^"]+)"(.*?)</class>', text, re.S):
+            rel = _rel_if_inside(repo / m.group(1), repo) or m.group(1).replace("\\", "/")
+            hits = [int(h) for h in re.findall(r'<line[^>]*hits="(\d+)"', m.group(2))]
+            files[rel] = {"covered_lines": sum(1 for h in hits if h > 0), "total_lines": len(hits)}
+    else:
+        raise ValueError(f"不认识的 coverage 格式（只认 lcov 的 SF:/DA: 或 coverage.py 的 <coverage> XML）：{p}")
+    return {"source": str(p), "format": fmt, "files": files}
+
+
 HOTSPOT_CHURN_MIN = 10     # 热点门槛：窗口内至少被改这么多次（定义单点，规则 6）
 HOTSPOT_SHOW = 5           # 最多列几条，其余报数（取舍可见，规则 18）
 
@@ -2708,7 +2751,8 @@ def git_head(repo: Path):
 
 def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rules_path: Path = None,
          diff_path: Path = None, history_window: int = 200,
-         semgrep_config: Path = None, eyes_net: bool = False, token_ignore_path: Path = None):
+         semgrep_config: Path = None, eyes_net: bool = False, token_ignore_path: Path = None,
+         coverage_path: Path = None):
     repo = repo.resolve()
     out_dir = Path(out_dir).resolve()
     labels_path = Path(labels_path).resolve() if labels_path else default_labels_path(repo)
@@ -3013,6 +3057,24 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     if not vendor.is_file():
         raise ValueError(f"找不到图库文件（{vendor}）——产物页会是一张空白图，先修好再扫")
     shutil.copyfile(vendor, out_dir / "cytoscape.min.js")
+    # 运行时透视（#9）：只解析用户给的 coverage（自己不跑测试）；节点三态标在图上。
+    if coverage_path:
+        cov = load_coverage(Path(coverage_path), repo)
+        cov["available"] = True
+    else:
+        cov = {"available": False, "files": {},
+               "why": "没提供 coverage 文件（--coverage）——「没跑过」判不了，不等于死码"}
+    for n in all_nodes:
+        rec = (cov.get("files") or {}).get(n["id"])
+        n["runtime"] = "hit" if rec and rec.get("covered_lines", 0) > 0 else ("miss" if rec else "unknown")
+    dead_all = (list(findings.get("orphans") or []) + list(findings.get("test_only") or [])
+                + list(findings.get("script_only") or [])
+                + [d["file"] for d in findings.get("transitive_dead") or []])
+    cov["contradictions"] = [{"file": f, "static": ("orphan" if f in (findings.get("orphans") or [])
+                                                    else "dead"), "runtime": "hit"}
+                             for f in sorted(set(dead_all))
+                             if ((cov.get("files") or {}).get(f) or {}).get("covered_lines", 0) > 0]
+    findings["coverage"] = cov
     graph = {"repo": findings["repo"], "nodes": all_nodes, "edges": all_edges}
     (out_dir / "graph.json").write_text(json.dumps(graph, ensure_ascii=False, indent=1), encoding="utf-8")
 
@@ -3159,6 +3221,13 @@ def build_tickets(findings, repo: Path):
         })
     order = {k: i for i, k in enumerate(TICKET_ORDER)}
     tickets.sort(key=lambda t: (order.get(t["kind"], 99), t["id"]))
+    # 运行时透视（#9）：静态死码但运行跑过 = 动态入口，单子要拦一手"别急着删"
+    covered = {c["file"] for c in (findings.get("coverage") or {}).get("contradictions") or []}
+    for t in tickets:
+        if t["kind"] in ("dead", "script_only", "test_only") and t["where"] in covered:
+            t["why"] += "；但运行时跑过（动态入口）"
+            t["done"] = ("运行时跑过：先确认测试真的在用它（反射/路由/字符串入口），再决定保留或接上；"
+                         "别直接删——删了会静默坏一条链路")
     return {"schema_version": TICKET_SCHEMA, "repo": findings.get("repo"),
             "snapshot": findings.get("snapshot"), "tickets": tickets}
 
@@ -3342,6 +3411,8 @@ def main():
                     help="允许需要联网的眼线（npm audit 查 registry）跑；默认不替你联网")
     ap.add_argument("--token-ignore", default=None, metavar="PATH",
                     help="token 克隆的白名单（默认 labels/token-clone-ignore.json；每条要带理由与署名）")
+    ap.add_argument("--coverage", default=None, metavar="PATH",
+                    help="用户跑完测试给的 coverage（lcov 或 coverage.py XML）；本工具自己不跑测试")
     ap.add_argument("--out", default=None, help="产物目录（默认 out/<仓库名>/）")
     ap.add_argument("--labels", default=None, help="标注库文件（默认 labels/<仓库名>.json）")
     ap.add_argument("--set-label", action="append", default=[], metavar="板块=职责",
@@ -3418,7 +3489,8 @@ def main():
                  history_window=args.history_window,
                  semgrep_config=Path(args.semgrep_config) if args.semgrep_config else None,
                  eyes_net=args.eyes_net,
-                 token_ignore_path=Path(args.token_ignore) if args.token_ignore else None)
+                 token_ignore_path=Path(args.token_ignore) if args.token_ignore else None,
+                 coverage_path=Path(args.coverage) if args.coverage else None)
     except ValueError as e:
         # 坏规则文件 / 坏 JSON / 规则库属于别的仓 / 旧产物口径不符：都给一句人话，不甩 traceback
         sys.exit(str(e))

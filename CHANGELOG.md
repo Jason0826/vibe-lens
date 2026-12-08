@@ -3,6 +3,24 @@
 > 给人读的版本账。**版本号只有一个权威**：`src/vibe_lens.py` 的 `VERSION`；
 > 本文件顶部必须与它一致——`test/self_check.py` 每次都会对账，两处各写一遍会当场红。
 
+## [0.6.13] — 2026-12-08
+
+**运行时透视（候选池 #9）落地**：把"测试真的跑过哪些行"叠到图上——**本工具永不执行目标仓代码**，
+coverage 由用户跑完测试后提供文件，工具只解析（这不破"只读、零依赖"的边界）。
+按 [docs/design/runtime-coverage.md](docs/design/runtime-coverage.md) 实现：
+
+- `--coverage PATH`：只认两种格式——**lcov**（`SF:` / `DA:`）与 **coverage.py 的 XML**（`<class filename=…>`）；
+  别的格式直接抛，不静默当 0；
+- 图节点带 `runtime` 三态：`hit` / `miss` / `unknown`；没给 coverage 时全 `unknown`，
+  `findings.coverage.available=false` 并写"没跑过判不了，不等于死码"；
+- `findings.coverage.contradictions`：**静态死码 ∩ 运行时跑过 = 动态入口**，单列；
+  修复单里那条会写"运行时跑过（动态入口），别直接删"——把"删了会静默坏一条链路"提前说出来；
+- 只收仓内路径（仓外的 `SF:` 忽略），行数按 `DA:` 计（`covered_lines` / `total_lines`）。
+
+实测：夹具（lcov 点亮一个孤儿文件）→ contradictions 正确；koi 没给 coverage → 全 unknown、不写 0%。
+自检 236 → **242 项**（6 条：解析成文件+行数 / 节点三态 / 矛盾单列 / 修复单拦删除 / 没给时 unknown /
+坏格式必抛）。
+
 ## [0.6.12] — 2026-12-08
 
 **时间线与热点（候选池 #8）落地**：把 git 的"改了多少次"叠到结论上，治"AI 原地打转"看不见。
