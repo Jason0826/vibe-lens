@@ -5,15 +5,13 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 # 版本**不在这里重复声明**：唯一权威是 src/vibe_lens.py 的 VERSION（定义单点，见 AGENTS.md ②），
-# 构建时由 setuptools 从模块属性里读。
+# 将来若有构建后端，从模块属性里读。
 dynamic = ["version"]
-
-[tool.setuptools]
-py-modules = ["vibe_lens"]
-package-dir = { "" = "src" }
 
 [tool.setuptools.dynamic]
 version = { attr = "vibe_lens.VERSION" }
 
-# 说明：安装器（pip 包 / 入口脚本 / 把 template.html 与 vendor 图库一起打进去）还没做，
-# 属于候选池的发布工程。这里只声明元数据与版本来源，不假装已经可装。
+# 分发形态：**单文件源码树**（见 docs/design/release.md 的不可逆决定 1）。
+# 这里只声明元数据与本仓库的"包标记"（Python 探测器认 pyproject.toml）——
+# 故意**不写 build-system / py-modules**：写了就等于宣称可 pip 安装，可 template.html 与
+# vendor/cytoscape.min.js 并不随包走，装出来是一张打不开的页面。等真做 pip 包时再一起改。

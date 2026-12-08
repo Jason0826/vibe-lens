@@ -1,6 +1,6 @@
 # state.md — vibe-lens 接手须知
 
-> 最后核对：2026-12-08 14:20 · **v0.6.7**（P3 改动体检：两次快照之间"碰了哪些枢纽 / 新长死码 / 越没越红线 / 测试动没动"）
+> 最后核对：2026-12-08 15:35 · **v0.6.7 + 设计稿开张**（`docs/design/`：机器接口 / 修复工作单 / 发布工程，三篇都带不可逆决定与验收线）
 
 ## 新会话怎么开工（先读这三段，其余按需）
 
@@ -22,6 +22,13 @@
 - **一个表示**：同一件事只留一处表示，引入新表示时旧表示同一次退场
 
 ## 现在到哪了
+
+**2026-12-08 15:35 · 设计稿开张**：`docs/design/` 落地三篇——[机器接口](../docs/design/machine-interface.md)
+（#10）、[修复工作单](../docs/design/fix-tickets.md)（#7）、[发布工程](../docs/design/release.md)（#13）。
+每篇固定五节（一句话 / 不可逆决定 / 数据形状 / 边界 / 验收线）；目录见 `docs/design/README.md`。
+顺带两处订正：① `js_gate` 的"没装 node 会崩"是**记错的**（实测返回 `missing`）；② `pyproject.toml`
+去掉了 build-system 与 py-modules——按发布设计，v1 不分发 pip 包，写了构建配置就等于宣称可装，
+可 `template.html` 与图库不随包走。
 
 **v0.6.7（2026-12-08）**：**P3 改动体检**。`--diff` 只答"差了什么"，答不了"这次动了什么"。
 新增 `findings.diff.audit`（`change_audit`）：用两次快照的 `repo_head` 跑 `git diff --name-only`，
@@ -158,13 +165,15 @@ tag `v0.1.1`。
 3. ~~**P3 改动体检**~~ **已完成（v0.6.7）**：`findings.diff.audit`——碰了哪些枢纽 / 新长与消掉的
    死码 / 越没越红线 / 测试动没动；同一棵树不编。证据见 §基线「改动体检实测」。
 4. 挂账（按该做的顺序）：
-   a. **`js_gate` 没兜 node 缺失**（`_sp.run(["node"...])` 会 traceback）——小修，但要红先于绿。
+   a. ~~`js_gate` 没兜 node 缺失~~ **查过了：早就兜住了**（2026-12-08 15:30 实测：把 PATH 收窄到只剩
+      `C:\Windows\System32` 跑 `js_gate`，返回 `status=missing`，不抛异常）。之前那条挂账是记错了。
    b. **testdata 夹具会被自审当成产品代码扫进来**：排除是产品规则，要做就得带"跳过了哪些目录"的报数，
       否则是静默少一块。
    c. `dead_references` 只扫本包；**CI 没接**（要先在 docker/act 干跑一次）。
-5. 候选池里下一件（README §候选池）：**机器接口**（agent 读图的标准格式）或 **发布工程**
-   （pip 包 / 入口脚本 / 把 template 与 vendor 图库一起打进去）——pyproject 已经立了元数据，
-   发布工程只差安装器。
+5. 候选池里下一件：**设计稿已开张**（2026-12-08）——`docs/design/` 下先落了三篇：
+   [机器接口](../docs/design/machine-interface.md)（#10）、[修复工作单](../docs/design/fix-tickets.md)（#7）、
+   [发布工程](../docs/design/release.md)（#13）。三篇都写了不可逆决定与验收线，**还没实现**。
+   下一件按池序挑 #10 或 #7 实现（实现时按设计稿的验收线写断言）。
 
 ## 判据与命令
 
