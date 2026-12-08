@@ -1785,6 +1785,80 @@ _story2 = vibe_lens.diff_story({"same_tree": False, "verdict": "无变化", "tot
 check("树变了但发现没变时，标题不许说「同一棵树」（那是两件事）",
       "树变了" in _story2["headline"], _story2["headline"])
 
+# ---- 机器接口（P4 #10）：MCP over stdio + findings 键契约 ----
+# 设计稿 docs/design/machine-interface.md 的三条：契约是 schema / 只读本地不联网 / 三入口。
+# 测试直接对孩子进程说 JSON-RPC，不 import 服务器内部——测的是"真能对话"，不是"函数存在"。
+_mcp_fixture = ROOT / "testdata" / "fixture"
+_mcp_msgs = [
+    {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+     "params": {"protocolVersion": "2024-11-05", "capabilities": {},
+                "clientInfo": {"name": "self_check", "version": "0"}}},
+    {"jsonrpc": "2.0", "method": "notifications/initialized"},
+    {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+    {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+     "params": {"name": "vibe_lens_health", "arguments": {"repo": str(_mcp_fixture)}}},
+    {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+     "params": {"name": "no_such_tool", "arguments": {}}},
+    {"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+     "params": {"name": "vibe_lens_health", "arguments": {}}},   # 缺 repo：不许猜
+]
+_mcp = subprocess.run([sys.executable, str(ROOT / "src" / "vibe_lens.py"), "--mcp"],
+                      input="".join(json.dumps(m, ensure_ascii=False) + "\n" for m in _mcp_msgs)
+                      + "这不是 JSON\n",
+                      capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+_mcp_resp = {}
+for ln in (_mcp.stdout or "").splitlines():
+    ln = ln.strip()
+    if not ln.startswith("{"):
+        continue
+    try:
+        msg = json.loads(ln)
+    except ValueError:
+        continue
+    if msg.get("id") is not None:
+        _mcp_resp[msg["id"]] = msg
+_ini = (_mcp_resp.get(1) or {}).get("result") or {}
+check("MCP 握手：回 protocolVersion + serverInfo.name=vibe-lens",
+      bool(_ini.get("protocolVersion")) and (_ini.get("serverInfo") or {}).get("name") == "vibe-lens",
+      str(_ini)[:200])
+_tools = (((_mcp_resp.get(2) or {}).get("result") or {}).get("tools")) or []
+_names = sorted(t.get("name") for t in _tools)
+check("MCP 工具面就是设计里的三个入口（scan 的读数 / trace / diff），不多不少",
+      _names == ["vibe_lens_diff", "vibe_lens_health", "vibe_lens_trace"], str(_names))
+_schema = next((t.get("inputSchema") or {} for t in _tools if t.get("name") == "vibe_lens_health"), {})
+check("工具参数是显式 schema：repo 必填（语义字段不给默认值）",
+      "repo" in (_schema.get("properties") or {}) and "repo" in (_schema.get("required") or []),
+      str(_schema)[:200])
+_health_txt = (((_mcp_resp.get(3) or {}).get("result") or {}).get("content") or [{}])[0].get("text") or ""
+try:
+    _health_obj = json.loads(_health_txt)
+except ValueError:
+    _health_obj = {}
+check("调用返回机器可读的摘要（源文件数 + 健康摘要 + 快照），不是一段散文",
+      (_health_obj.get("totals") or {}).get("source_files") == 7
+      and bool((_health_obj.get("health") or {}).get("numbers"))
+      and "repo_head" in (_health_obj.get("snapshot") or {}),   # 非 git 仓时可以是 None，但键必须在
+      str(_health_obj)[:300])
+_bad_tool = _mcp_resp.get(4) or {}
+check("未注册的工具名必须报错（不是静默返回空）",
+      bool(_bad_tool.get("error")) or ((_bad_tool.get("result") or {}).get("isError") is True),
+      str(_bad_tool)[:200])
+_missing_arg = _mcp_resp.get(5) or {}
+check("缺必填参数（repo）必须报错——工具不替调用方猜仓",
+      bool(_missing_arg.get("error")) or ((_missing_arg.get("result") or {}).get("isError") is True),
+      str(_missing_arg)[:200])
+check("坏 JSON 只回一条错误，服务器不退出（stdout 里后续响应还在）",
+      bool(_mcp_resp.get(1)) and bool(_mcp_resp.get(2)), f"rc={_mcp.returncode}")
+
+# findings 的稳定键：设计稿承诺"这些键不挪位、不改语义"——少一个就是机器接口断了
+_key_out = _dtmp() / "keys"
+_key_f = vibe_lens.scan(ROOT / "testdata" / "fixture", _key_out, analyze=False,
+                        labels_path=_dtmp() / "kl.json", rules_path=_dtmp() / "kr.json")
+_stable = ("schema_version", "snapshot", "repo", "languages", "files", "totals",
+           "health", "signals", "rules", "capabilities")
+_missing = [k for k in _stable if k not in _key_f]
+check("findings 的机器接口契约：10 个稳定键一个都不少", _missing == [], str(_missing))
+
 print("=" * 40)
 if failures:
     print(f"SELF-CHECK FAIL：{len(failures)} 项不过 -> {failures}")

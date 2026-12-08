@@ -12,7 +12,7 @@ vibe-lens — vibe coder 的代码体检仪：死代码候选 + 克隆簇 + 全�
 
 v0.1 支持 Dart/Flutter 包（pubspec.yaml + lib/）；Java/TS 在路上（ROADMAP）。
 """
-import argparse, fnmatch, hashlib, itertools, json, os, re, shutil, subprocess, sys, datetime, tempfile
+import argparse, contextlib, fnmatch, hashlib, io, itertools, json, os, re, shutil, subprocess, sys, datetime, tempfile
 from pathlib import Path
 from collections import defaultdict, deque
 
@@ -21,7 +21,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # 版本号只在这一处声明：CHANGELOG.md 顶部必须与它一致（self_check 会对账，
 # 防"代码一处、文档一处"的漂移，规则 6/27）。发版时改这里 + CHANGELOG + 打 tag。
-VERSION = "0.6.8"
+VERSION = "0.6.9"
 
 DIRECTIVE_RE = re.compile(r"^\s*(?:import|export|part)\s+['\"]([^'\"]+)['\"]", re.M)
 NAME_RE = re.compile(r"^name:\s*([^\s#]+)", re.M)
@@ -2901,12 +2901,154 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     (out_dir / "findings.json").write_text(json.dumps(findings, ensure_ascii=False, indent=1), encoding="utf-8")
     return findings
 
+class _McpParamError(Exception):
+    """调用参数不合法（缺必填 / 工具名不认识）——按 MCP 的 -32602 回，不静默。"""
+
+
+MCP_PROTOCOL = "2024-11-05"
+
+
+def _mcp_tools():
+    """机器接口的工具面：三个入口，全只读。参数是显式 schema（语义字段不给默认值，规则 7）。"""
+    repo = {"type": "string", "description": "目标仓路径（只读扫一遍，不写它）"}
+    return [
+        {"name": "vibe_lens_health",
+         "description": "整个仓的体检摘要：源文件数、死码/重复/结构三组数字、最该看的点、眼线能力状态。",
+         "inputSchema": {"type": "object", "properties": {"repo": repo},
+                         "required": ["repo"], "additionalProperties": False}},
+        {"name": "vibe_lens_trace",
+         "description": "功能反查：关键词 → 命中文件 + 谁依赖它们 + 受影响的测试（只读）。",
+         "inputSchema": {"type": "object", "properties": {
+             "repo": repo, "keyword": {"type": "string", "description": "功能关键词，如 收藏 / play"}},
+             "required": ["repo", "keyword"], "additionalProperties": False}},
+        {"name": "vibe_lens_diff",
+         "description": "和上一次的 findings.json 比：身份级差异 + 本次改动体检（碰了哪些枢纽 / 新长死码 / 红线）。",
+         "inputSchema": {"type": "object", "properties": {
+             "repo": repo, "prev": {"type": "string", "description": "上次 findings.json 的路径"}},
+             "required": ["repo", "prev"], "additionalProperties": False}},
+    ]
+
+
+def _mcp_scan(repo_arg, prev=None):
+    """在临时目录里扫一遍，读完就删——机器接口不落产物、不碰目标仓。
+    扫描器自己的 print 全部改道 stderr：stdout 只许出协议消息，混一个字节就废掉整个通道。"""
+    repo = Path(repo_arg)
+    if not repo.is_dir():
+        raise _McpParamError(f"仓库不存在：{repo}")
+    out = Path(tempfile.mkdtemp(prefix="vibe_mcp_"))
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            got = scan(repo, out, analyze=False, diff_path=(Path(prev) if prev else None))
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
+    return got
+
+
+def _mcp_health(args):
+    f = _mcp_scan(args["repo"])
+    return {"repo": f["repo"], "snapshot": f["snapshot"], "languages": f["languages"],
+            "totals": f["totals"], "health": f["health"],
+            "capabilities": [{"key": c["key"], "label": c["label"], "status": c["status"],
+                              "detail": c["detail"]} for c in f["capabilities"]]}
+
+
+def _mcp_trace(args):
+    repo = Path(args["repo"])
+    if not repo.is_dir():
+        raise _McpParamError(f"仓库不存在：{repo}")
+    with contextlib.redirect_stdout(io.StringIO()):
+        got = trace_query(repo, args["keyword"])
+    return {"repo": str(repo), "keyword": args["keyword"], **got}
+
+
+def _mcp_diff(args):
+    f = _mcp_scan(args["repo"], prev=args["prev"])
+    d = f.get("diff") or {}
+    return {"repo": f["repo"], "snapshot": f["snapshot"],
+            "previous": {k: (d.get("previous") or {}).get(k) for k in ("scanned_at", "repo_head")},
+            "verdict": d.get("verdict"), "same_tree": d.get("same_tree"),
+            "story": d.get("story"), "totals": d.get("totals"), "audit": d.get("audit"),
+            "clones": d.get("clones"), "dead": d.get("dead"), "cycles": d.get("cycles"),
+            "hubs": d.get("hubs"), "violations": d.get("violations")}
+
+
+_MCP_HANDLERS = {"vibe_lens_health": _mcp_health, "vibe_lens_trace": _mcp_trace,
+                 "vibe_lens_diff": _mcp_diff}
+_MCP_REQUIRED = {"vibe_lens_health": ("repo",), "vibe_lens_trace": ("repo", "keyword"),
+                 "vibe_lens_diff": ("repo", "prev")}
+
+
+def _mcp_call(params):
+    name = params.get("name")
+    if name not in _MCP_HANDLERS:
+        raise _McpParamError(f"没有这个工具：{name}（可用：{', '.join(sorted(_MCP_HANDLERS))}）")
+    args = params.get("arguments") or {}
+    if not isinstance(args, dict):
+        raise _McpParamError("arguments 必须是对象")
+    missing = [k for k in _MCP_REQUIRED[name] if not args.get(k)]
+    if missing:
+        raise _McpParamError(f"{name} 缺必填参数：{', '.join(missing)}——工具不替调用方猜")
+    try:
+        payload = _MCP_HANDLERS[name](args)
+    except _McpParamError:
+        raise
+    except Exception as e:                     # 工具执行失败：isError，不是把异常崩给客户端
+        return {"content": [{"type": "text", "text": f"{type(e).__name__}: {e}"}], "isError": True}
+    return {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
+            "isError": False}
+
+
+def _mcp_send(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def mcp_serve():
+    """MCP over stdio：一行一个 JSON-RPC 消息。只读、本地、不联网（设计稿 machine-interface.md）。
+    stdout 是协议通道——任何调试输出都必须改道 stderr，否则客户端会读到半行 JSON。"""
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            _mcp_send({"jsonrpc": "2.0", "id": None,
+                       "error": {"code": -32700, "message": "JSON 解析失败"}})
+            continue
+        mid, method = msg.get("id"), msg.get("method")
+        if method is None or mid is None:
+            continue                            # 响应消息 / 通知：都不需要回
+        try:
+            if method == "initialize":
+                res = {"protocolVersion": MCP_PROTOCOL, "capabilities": {"tools": {}},
+                       "serverInfo": {"name": "vibe-lens", "version": VERSION}}
+            elif method == "ping":
+                res = {}
+            elif method == "tools/list":
+                res = {"tools": _mcp_tools()}
+            elif method == "tools/call":
+                res = _mcp_call(msg.get("params") or {})
+            else:
+                _mcp_send({"jsonrpc": "2.0", "id": mid,
+                           "error": {"code": -32601, "message": f"不认识的方法：{method}"}})
+                continue
+            _mcp_send({"jsonrpc": "2.0", "id": mid, "result": res})
+        except _McpParamError as e:
+            _mcp_send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": str(e)}})
+        except Exception as e:
+            _mcp_send({"jsonrpc": "2.0", "id": mid,
+                       "error": {"code": -32603, "message": f"服务器内部错误：{type(e).__name__}: {e}"}})
+
+
 def main():
     ap = argparse.ArgumentParser(description="vibe-lens 代码体检")
     # --version 放在 --repo 之前：argparse 遇到它就立刻打印并退出，所以单独问版本不用给 --repo
     ap.add_argument("--version", action="version", version=f"vibe-lens {VERSION}",
                     help="打印版本号（与 CHANGELOG 顶部同一个数）")
-    ap.add_argument("--repo", required=True, help="目标仓库路径（只读）")
+    ap.add_argument("--repo", default=None, help="目标仓库路径（只读；--mcp 模式下由工具参数给）")
+    ap.add_argument("--mcp", action="store_true",
+                    help="以 MCP 服务器身份跑在 stdin/stdout 上（机器接口：health / trace / diff；只读本地）")
     ap.add_argument("--no-analyze", action="store_true", help="跳过独立眼线（analyzer / tsc / semgrep / gitleaks）")
     ap.add_argument("--semgrep-config", default=None, metavar="PATH",
                     help="semgrep 的规则文件或目录（本工具不联网拉规则；不给就报「缺规则配置」）")
@@ -2931,6 +3073,12 @@ def main():
     ap.add_argument("--history-window", type=int, default=HISTORY_WINDOW, metavar="N",
                     help=f"共变率看最近多少个提交（默认 {HISTORY_WINDOW}；0 = 不算）")
     args = ap.parse_args()
+
+    if args.mcp:
+        mcp_serve()
+        return
+    if not args.repo:
+        ap.error("--repo 是必填的（只有 --mcp 模式由工具参数给）")
 
     # 先 resolve：`--repo .` 时 Path(".").name 是空串，产物会掉进 out/ 根上（真踩过）。
     repo = Path(args.repo).resolve()

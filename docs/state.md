@@ -1,6 +1,6 @@
 # state.md — vibe-lens 接手须知
 
-> 最后核对：2026-12-08 17:1x · **v0.6.8 + 设计稿九篇**（docs/design/：候选池里未实现的每一件都有不可逆决定与验收线）
+> 最后核对：2026-12-08 17:15 · **v0.6.9**（机器接口 #10 落地：`--mcp` 三个只读工具；自检 218 项）
 
 ## 新会话怎么开工（先读这三段，其余按需）
 
@@ -22,6 +22,15 @@
 - **一个表示**：同一件事只留一处表示，引入新表示时旧表示同一次退场
 
 ## 现在到哪了
+
+**v0.6.9（2026-12-08 17:1x）· 机器接口（#10）落地**：`--mcp` 以 MCP 服务器跑在 stdin/stdout，
+三个只读工具 `vibe_lens_health` / `vibe_lens_trace` / `vibe_lens_diff`；参数显式 schema（`repo` 必填）、
+未注册工具与坏 JSON 都有明确错误且服务器不退出；**扫描的 stdout 全部改道 stderr**（协议通道混一个字节就废）。
+按 [docs/design/machine-interface.md](../docs/design/machine-interface.md) 的三条不可逆决定实现，设计稿已标"已实现"。
+自检 210 → **218 项**；实测 koi（16:47）：health 146 文件 / trace("play") 5 命中 / diff 走通改动体检。
+
+**v0.6.8（2026-12-08）· 语法门结果落盘**（另一条工作线收的尾）：`_gate` 从内存进 `findings.json`，
+检的就是发出去的那一页；自检 209 → 210 项。
 
 **2026-12-08 15:40 · 设计稿九篇全落**：候选池里凡未实现的都有一篇——[机器接口](../docs/design/machine-interface.md)
 （#10）、[修复工作单](../docs/design/fix-tickets.md)（#7）、[发布工程](../docs/design/release.md)（#13）、
@@ -174,19 +183,21 @@ tag `v0.1.1`。
    b. **testdata 夹具会被自审当成产品代码扫进来**：排除是产品规则，要做就得带"跳过了哪些目录"的报数，
       否则是静默少一块。
    c. `dead_references` 只扫本包；**CI 没接**（要先在 docker/act 干跑一次）。
-5. 候选池下一件：**设计已全**（2026-12-08）——九篇在 `docs/design/`（索引里有表：对应池 #2/#7/#8/#9/#10/
-   #11/#12/#13/#14），每篇都写了不可逆决定与验收线，**都还没实现**。按池序挑 #10 机器接口或 #7
-   修复工作单开刀；实现时把设计稿的"验收线"抄成自检断言，并把那一篇标"已实现（vX.Y.Z）"。
+5. 候选池下一件：**#10 机器接口已实现（v0.6.9）**；九篇设计里还剩 **#7 修复工作单 / #2 token 克隆 /
+   #8 时间线与热点 / #9 运行时透视 / #12 二维降噪 / #11 watch / #13 发布工程 / #14 建议层** 没实现。
+   按池序下一件是 **#7 修复工作单**（设计稿已定：独立产物、五段一张单、不写代码）；
+   实现时把设计稿"验收线"抄成自检断言，并把那一篇标"已实现（vX.Y.Z）"。
 
 ## 判据与命令
 
 ```powershell
-python src/vibe_lens.py --version      # vibe-lens 0.6.8（版本号只在代码里声明一次）
+python src/vibe_lens.py --version      # vibe-lens 0.6.9（版本号只在代码里声明一次）
 python -m compileall -q src test       # 语法
-python test/self_check.py              # 210 项 / 13–20 秒（含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 假 tsc / 假眼线 / Python 夹具）
+python test/self_check.py              # 218 项 / 13–20 秒（含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 假 tsc / 假眼线 / Python 夹具）
 python test/mutate_check.py            # 7 变异必须全红（活的判据看守，约 105–270 秒随负载）
 python src/vibe_lens.py --repo .                          # 自审（产物进 out/vibe-lens/，标注/规则用自己的家）
 python src/vibe_lens.py --repo . --diff out\vibe-lens\findings.json   # 自审 + 改动体检（这次动了什么）
+python src/vibe_lens.py --mcp                         # 机器接口：MCP over stdio（health / trace / diff 三个只读工具）
 python src/vibe_lens.py --repo ..\koi --no-analyze          # Dart：139 文件 / 待处理 3（结构性环 11 单列）
 python src/vibe_lens.py --repo ..\soulbridge --no-analyze   # TS：37 源文件 / 待处理 3 / 包外 166（12 接进图）
 python src/vibe_lens.py --repo ..\koi --semgrep-config <规则.yml>   # 眼线：dart analyze + gitleaks + semgrep
@@ -233,6 +244,12 @@ core/src ↔ storage，都是父子/内核类型共享）/ 包外 **166**：**12
 只读审计 **263 文件指纹** / `verdict` 未声明（还没立红线）。
 **眼线**：tsc **0 条**、gitleaks **0 条**（37 个文件）、npm audit（`--eyes-net`）**0 条**、semgrep 缺规则配置。
 
+**机器接口实测（2026-12-08 16:47，`python src/vibe_lens.py --mcp` 喂三条 JSON-RPC 给 koi）**：
+`health` → 146 文件 + 4 项眼线状态（types/smells/secrets/sast）；`trace("play")` → 5 命中、闭包 0；
+`diff`（对上 08:27 那份 `out/koi/findings.json`）→ verdict 无变化 + 改动体检 headline（那 51 个文件是
+koi 另一个会话在这期间改的，不是本工具的口径变化）。协议面：initialize 回
+`serverInfo.name=vibe-lens`；工具超时/参数错都走 JSON-RPC 错误，服务器不退出。
+
 **改动体检实测（2026-12-08 14:30，`python src/vibe_lens.py --repo . --diff out\vibe-lens\findings.json`）**：
 上次快照 HEAD `397ba08` → 现在 `de90165`，体检说「动了 6 个文件（产品 1 / 测试 1 / 文档与配置 4）；
 测试动了 1 个；没碰到枢纽；红线没立——越没越判不了（不是通过）」。同一次对比里 `diff_story` 说的是
@@ -270,7 +287,7 @@ core/src ↔ storage，都是父子/内核类型共享）/ 包外 **166**：**12
 - 认领/红线的理由写在 `rules/koi.json`，署名用 `koi-lead（经 koi 开发 agent 判定，小灵代写）`
 - **改 koi 代码前先看它能不能编译**（另一边会话常在改，`gates` pre-commit 会拦住）
 
-<!-- BEGIN: tools (generated) sha256=22eaaf024ff3c3aa0116084fb8383b7749699582f1589744a860c2390acb85b5 -->
+<!-- BEGIN: tools (generated) sha256=db0a2b3343aec9e4b51815f7c3695444a57e87ead054cae23dd200c36ddebd03 -->
 ## 工具清单（自动生成）
 
 > 由 `tool/generate-tool-index.mjs` 生成，**别手改**。新增 / 修改 / 移动工具后，在工作区根 `E:\git-workspace\repos` 跑：
@@ -285,13 +302,14 @@ core/src ↔ storage，都是父子/内核类型共享）/ 包外 **166**：**12
 | 验收 | `eval/precision.py` | 按人工标注算每条发现的精确率（真 / 假 / 判不了） | 想知道"报出来的有几条是真的"，或复核标注集是否还跟得上扫描结果 | `python eval/precision.py --repo koi` |
 | 构建 | `src/faces/build_faces.py` | 用同一份体检数据渲染三张候选脸，产物过语法门后落到 out/ | 想对比三种版式，或候选脸要出厂换防时 | `python src/faces/build_faces.py [--data ...] [--out ...]` |
 
-### 共享工具（工作区根 `tool/`，22）
+### 共享工具（工作区根 `tool/`，23）
 
 > 共享工具在工作区根运行；相对本项目路径是 `../tool/`。
 
 | 类别 | 工具 | 描述 | 何时用 | 命令 |
 |---|---|---|---|---|
 | 门禁 | `../tool/check-encodings.ps1` | Fail when a tracked text file starts with a UTF-8 BOM | Before commit, or after a Windows tool wrote files | `powershell -File tool\check-encodings.ps1 -Root <repo>` |
+| 门禁 | `../tool/release-precheck.mjs` | 发版前检查依赖版本在 registry 可解析、lock 与 package.json 一致、本包版本未发布 | 打 vX.Y.Z tag 之前（任一红都不许 tag） | `node tool/release-precheck.mjs --dir soulbridge` |
 | 门禁 | `../tool/loop.mjs` | 四段循环（shape/build/review/ship）的段位判定、出口校验与 grill 评审包 | 开工前定段；任何"做完了/可以交了"的自述之前；设计需要独立评审时 | `node tool/loop.mjs status` |
 | 验收 | `../tool/check-web-token.ps1` | Check restart-web's token helpers on a live host and log | When restart-web starts or stops publishing a token URL | `powershell -File tool/check-web-token.ps1` |
 | 探针 | `../tool/capture-window.ps1` | Capture a process main window to PNG | UI evidence capture on Windows | `powershell -File tool\capture-window.ps1 -OutFile x.png -ProcessName koi_ui` |
