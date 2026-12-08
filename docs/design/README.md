@@ -25,7 +25,7 @@
 | [token 级克隆](token-clones.md) | #2 | **已实现（v0.6.11）**：`clones_token` 独立 kind、只报数不劝修；断言在自检「token 克隆 7 项」 |
 | [时间线与热点](timeline-hotspots.md) | #8 | **已实现（v0.6.12）**：`hotspots` = churn ∩ 结论；`timeline` 只在两次快照时说话 |
 | [运行时透视](runtime-coverage.md) | #9 | **已实现（v0.6.13）**：`--coverage` lcov/XML；自己不跑测试；断言在自检「运行时透视 6 项」 |
-| [二维降噪](views-denoise.md) | #12 | 设计已定，未实现（视图不改判据） |
+| [二维降噪](views-denoise.md) | #12 | **v1 已实现（v0.6.15）**：板块钻取 + 邻接矩阵；边捆绑暂缓（理由在篇内） |
 | [watch 面板](watch.md) | #11 | 设计已定，未实现（默认关、只本地、不起 HTTP） |
 | [建议层 --suggest](suggest-layer.md) | #14 | 设计已定，不排期（三条硬约束） |
 

@@ -79,6 +79,19 @@
        font-family:"Segoe UI","Microsoft YaHei",sans-serif; }
   #q::placeholder { color:#46536b; }
   #q:focus { border-color:#22d3ee; box-shadow:0 0 0 2px #22d3ee22; }
+/* 二维降噪（#12）：矩阵视图是「同一份数据的另一种投影」，不是过滤——节点集合不变 */
+#matrix { position:fixed; inset:74px 346px 40px 16px; background:#060b14; border:1px solid #1d3b57;
+  border-radius:8px; z-index:200; padding:10px 12px; overflow:auto; box-shadow:0 12px 40px #000a; }
+#matrix .mxhead { display:flex; gap:10px; align-items:baseline; font-size:12px; margin-bottom:8px; }
+#matrix .mxhead .x { margin-left:auto; cursor:pointer; color:var(--dim); }
+#mxgrid { display:grid; gap:2px; font-size:10px; }
+#mxgrid .mxc { width:14px; height:14px; border-radius:2px; background:#0d1726; }
+#mxgrid .mxc.on { background:#22d3ee; }
+#mxgrid .mxc.diag { background:#1f3b52; }
+#mxgrid .mxlab { color:var(--dim); font-size:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:130px; align-self:center; }
+#mxgrid .mxlab.col { writing-mode:vertical-rl; transform:rotate(180deg); max-width:14px; height:96px; align-self:end; justify-self:center; }
+#moddrill { position:fixed; left:20px; bottom:42px; z-index:61; background:#0a1220f2; border:1px solid #22d3ee;
+  border-radius:6px; padding:6px 12px; cursor:pointer; color:#22d3ee; font-size:12px; display:none; }
 </style>
 </head>
 <body>
@@ -89,6 +102,7 @@
   <input id="q" placeholder="反查：这个功能在哪（如 夸克 / play）" autocomplete="off">
   <span id="viewToggle"><button data-v="module">板块</button><button data-v="file">文件</button></span>
   <button id="edgeBtn" onclick="toggleEdges()" title="默认只画聚焦节点的连线，避免满屏交叉">连线：聚焦</button>
+  <button id="matrixBtn" onclick="openMatrix()" title="板块邻接矩阵：一行一列一个板块，有依赖的格子才亮">矩阵</button>
   <button id="kickoffBtn" onclick="openKickoff()">📋 项目开工单</button>
   <span class="stamp" id="stamp"></span>
 </div>
@@ -103,8 +117,10 @@
 <div id="main">
   <div id="map"></div>
   <div id="modmap"></div>
+  <div id="moddrill" onclick="clearFocus()"></div>
   <div id="reset" style="position:fixed;right:346px;bottom:42px;background:#0a1220f2;border:1px solid var(--cyan);border-radius:6px;padding:6px 14px;cursor:pointer;color:#22d3ee;font-size:12px;z-index:60" onclick="clearFocus()">⤢ 回主视图</div>
   <div id="info"><span class="x" onclick="clearFocus()">✕</span><div id="info-body"></div></div>
+  <div id="matrix" hidden><div class="mxhead"><b>板块邻接矩阵</b><span class="dim2">行 = 依赖方，列 = 被依赖方；格子里的数字是 import 条数。点一格 → 回图上只看这两个板块。</span><span class="x" onclick="closeMatrix()">✕</span></div><div id="mxgrid"></div></div>
   <div id="rail">
     <div id="diffChip" style="display:none;cursor:pointer;margin:0 0 10px;padding:7px 10px;border-radius:6px;border:1px solid #2a3f57;background:#0d1726;font-size:12px" title="点它看谁好了、谁坏了"></div>
     <h2>▍威胁清单（点它 → 全图变暗只亮现场）</h2>
@@ -265,6 +281,66 @@ const cy = cytoscape({ container: document.getElementById("map"),
     { selector:"edge.quiet", style:{ opacity:0.04, "text-opacity":0 } },
   ],
   layout:{ name:"preset", fit:true, padding:70, animate:false } });
+
+// ---- 二维降噪 v1（#12）：板块钻取 + 邻接矩阵 ----
+// 设计口径：**视图不产生新数据**。钻取只是把非邻居调暗（dimmed），不删节点；矩阵是同一份
+// graph 的另一种投影，行/列就是全部板块（没有"隐藏的板块"），点格子回图上聚焦这两个板块。
+const NODE_MOD = {}; const MODS = {};
+G.nodes.forEach(n => { NODE_MOD[n.id] = n.module; (MODS[n.module] = MODS[n.module] || []).push(n.id); });
+function focusModuleSet(set, label){
+  const sel = cy.nodes().filter(n => set.has(n.id()));
+  if (!sel.length) return;
+  cy.elements().addClass("dimmed"); sel.removeClass("dimmed").addClass("focusN");
+  cy.fit(sel, 80);
+  const d = document.getElementById("moddrill");
+  d.textContent = `◱ ${label}：${set.size} 个文件（点这里回全仓）`;
+  d.style.display = "block";
+}
+function drillToModule(m){
+  const ids = new Set(MODS[m] || []);
+  const near = new Set(ids);
+  (G.edges || []).forEach(e => {
+    if (NODE_MOD[e.source] === m) near.add(e.target);
+    if (NODE_MOD[e.target] === m) near.add(e.source);
+  });
+  focusModuleSet(near, `板块 ${modLabel(m)}（含直接邻居）`);
+}
+cy.on("dbltap", "node", e => { const m = e.target.data("module"); if (m) drillToModule(m); });
+function moduleAdjacency(){
+  const mods = Object.keys(MODS).sort((a, b) => MODS[b].length - MODS[a].length);
+  const idx = new Map(mods.map((m, i) => [m, i]));
+  const cells = mods.map(() => mods.map(() => 0));
+  (G.edges || []).forEach(e => {
+    const a = idx.get(NODE_MOD[e.source]), b = idx.get(NODE_MOD[e.target]);
+    if (a != null && b != null) cells[a][b] += 1;
+  });
+  return { mods, cells };
+}
+function openMatrix(){
+  const { mods, cells } = moduleAdjacency();
+  const grid = document.getElementById("mxgrid");
+  grid.style.gridTemplateColumns = `140px repeat(${mods.length}, 16px)`;
+  grid.style.gridTemplateRows = `96px repeat(${mods.length}, 16px)`;
+  const parts = [`<div class="mxlab"></div>`];
+  parts.push(...mods.map(m => `<div class="mxlab col" title="${m}">${m}</div>`));
+  mods.forEach((row, i) => {
+    parts.push(`<div class="mxlab" title="${row}">${modLabel(row)}</div>`);
+    mods.forEach((col, j) => {
+      const n = cells[i][j];
+      parts.push(`<div class="mxc ${n ? "on" : ""}${i === j ? " diag" : ""}" title="${row} → ${col}：${n} 条"` +
+                 ` onclick="matrixPick('${row.replace(/'/g, "\\'")}','${col.replace(/'/g, "\\'")}')"></div>`);
+    });
+  });
+  grid.innerHTML = parts.join("");
+  document.getElementById("mxgrid").dataset.count = mods.length;
+  document.getElementById("matrix").hidden = false;
+}
+function closeMatrix(){ document.getElementById("matrix").hidden = true; }
+function matrixPick(a, b){
+  closeMatrix();
+  focusModuleSet(new Set([...(MODS[a] || []), ...(MODS[b] || [])]), `板块 ${modLabel(a)} ↔ ${modLabel(b)}`);
+}
+
 
 let pulseOn = false;
 setInterval(()=>{ pulseOn=!pulseOn;
@@ -519,7 +595,8 @@ if (location.hash === "#selftest-health") setTimeout(() => {
   (withFocus || els[0] || { click(){} }).click();
 }, 400);
 
-function clearFocus(){ cy.elements().removeClass("dimmed focusN focusE impN impE"); infoBox.style.display = "none";
+function clearFocus(){ closeMatrix(); document.getElementById("moddrill").style.display = "none";
+  cy.elements().removeClass("dimmed focusN focusE impN impE"); infoBox.style.display = "none";
   cy.fit(cy.elements(), 50); }
 document.addEventListener("keydown", e => { if (e.key === "Escape") clearFocus(); });
 cy.on("tap", e => { if (e.target === cy) clearFocus(); });
@@ -591,6 +668,12 @@ document.querySelectorAll(".cluster").forEach(el => el.addEventListener("click",
 // ---- 交互自检钩子：URL 带 #selftest 时自动点第一个威胁（供无头截图验交互）----
 if (location.hash === "#selftest") setTimeout(()=>{
   const el = document.querySelector(".cluster"); if (el) el.click();
+}, 400);
+// ---- 二维降噪的无头验收入口（#12）：矩阵 / 板块钻取 ----
+if (location.hash === "#matrix") setTimeout(() => openMatrix(), 400);
+if (location.hash === "#drill") setTimeout(() => {
+  const m = Object.keys(MODS).sort((a, b) => MODS[b].length - MODS[a].length)[0];
+  if (m) drillToModule(m);
 }, 400);
 // ---- 死码与黄色候选清单：克隆之外的第二份名单 ----
 const deadItems = [

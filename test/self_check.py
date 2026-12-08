@@ -2114,6 +2114,14 @@ except ValueError:
     _cov_raised = True
 check("不认识的 coverage 格式必须抛（不许静默当 0）", _cov_raised)
 
+# ---- 二维降噪（#12）：视图不改判据；模板里必须有钻取/矩阵与无头钩子 ----
+_tpl = (ROOT / "src" / "template.html").read_text(encoding="utf-8")
+check("模板里有矩阵视图与板块钻取（视图层，不改判据）",
+      'id="matrix"' in _tpl and "function openMatrix" in _tpl and "function drillToModule" in _tpl,
+      "matrix/drill missing")
+check("矩阵/钻取有无头验收入口（#matrix / #drill）——否则截图验不了交互",
+      '"#matrix"' in _tpl and '"#drill"' in _tpl, "hooks missing")
+
 print("=" * 40)
 if failures:
     print(f"SELF-CHECK FAIL：{len(failures)} 项不过 -> {failures}")
