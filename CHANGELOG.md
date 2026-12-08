@@ -18,6 +18,13 @@
 （`diff_story` 之后、逐条名单之前）。自检 199 → **209 项**（6 条：改了哪几个文件 / 点名枢纽 /
 分清新长与消掉 / 测试动没动 / 人话标题 / 同一棵树不编）。
 
+**同版顺手补的（工作单 `js-gate-missing-node`）**：`js_gate` 以前在没装 node 的机器上直接抛
+`FileNotFoundError`，整次扫描在**写完产物之后**崩掉。现在返回 `{status,fails,reason}`——
+`missing` 是"没跑成"，不等于"没有语法错误"，更不是崩溃（原则 11）；候选脸工具
+`src/faces/build_faces.py` 同步改判定（以前 `if not gate` 对 dict 恒假，会永远判失败）。
+`SCHEMA_VERSION` 6 → 7：旧产物与新产物比会拒比，重扫一次即可。
+自检新增 2 条（正常机 `status=ran`、PATH 清空 `status=missing`），并补一条"抓得住坏 JS"的牙齿。
+
 ## [0.6.6] — 2026-12-08
 
 **P2 自审：它终于能审自己了**。以前扫自己是"0 个产品文件"（只认 Dart/TS 标记），看到的全是夹具。

@@ -1,6 +1,6 @@
 # state.md — vibe-lens 接手须知
 
-> 最后核对：2026-12-08 15:35 · **v0.6.7 + 设计稿开张**（`docs/design/`：机器接口 / 修复工作单 / 发布工程，三篇都带不可逆决定与验收线）
+> 最后核对：2026-12-08 15:40 · **v0.6.7 + 设计稿九篇**（docs/design/：候选池里未实现的每一件都有不可逆决定与验收线）
 
 ## 新会话怎么开工（先读这三段，其余按需）
 
@@ -23,9 +23,13 @@
 
 ## 现在到哪了
 
-**2026-12-08 15:35 · 设计稿开张**：`docs/design/` 落地三篇——[机器接口](../docs/design/machine-interface.md)
-（#10）、[修复工作单](../docs/design/fix-tickets.md)（#7）、[发布工程](../docs/design/release.md)（#13）。
-每篇固定五节（一句话 / 不可逆决定 / 数据形状 / 边界 / 验收线）；目录见 `docs/design/README.md`。
+**2026-12-08 15:40 · 设计稿九篇全落**：候选池里凡未实现的都有一篇——[机器接口](../docs/design/machine-interface.md)
+（#10）、[修复工作单](../docs/design/fix-tickets.md)（#7）、[发布工程](../docs/design/release.md)（#13）、
+[token 级克隆](../docs/design/token-clones.md)（#2）、[时间线与热点](../docs/design/timeline-hotspots.md)（#8）、
+[运行时透视](../docs/design/runtime-coverage.md)（#9）、[二维降噪](../docs/design/views-denoise.md)（#12）、
+[watch](../docs/design/watch.md)（#11）、[建议层](../docs/design/suggest-layer.md)（#14）。
+每篇固定五节（一句话 / 不可逆决定 / 数据形状 / 边界 / 验收线），目录见 `docs/design/README.md`。
+**"所有设计"到此有了落点**：已实现的看 README §已承诺 与 §基线，没实现的看 docs/design/。
 顺带两处订正：① `js_gate` 的"没装 node 会崩"是**记错的**（实测返回 `missing`）；② `pyproject.toml`
 去掉了 build-system 与 py-modules——按发布设计，v1 不分发 pip 包，写了构建配置就等于宣称可装，
 可 `template.html` 与图库不随包走。
