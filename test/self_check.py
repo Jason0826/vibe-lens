@@ -30,7 +30,8 @@ def check(name, cond, detail=""):
     if not cond:
         failures.append(name)
 
-f = vibe_lens.scan(FIXTURE, Path(tempfile.mkdtemp()) / "fixture", analyze=False)
+_fixture_out = Path(tempfile.mkdtemp()) / "fixture"
+f = vibe_lens.scan(FIXTURE, _fixture_out, analyze=False)
 t = f["totals"]
 
 check("夹具有 7 个源文件（5 + 死码链 2）", t.get("source_files") == 7, str(t))
@@ -102,6 +103,12 @@ check("同一簇内不重复报同一段，且每条行数 == span", dup_ok, "; 
 check("出厂语法门（产品沙盘 JS 可编译）",
       isinstance(f.get("_gate"), dict) and f["_gate"].get("status") == "ran"
       and f["_gate"].get("fails") == [], str(f.get("_gate")))
+
+# 门的结果必须落盘：只活在内存里，报告和下一个 agent 就看不到"这次到底跑没跑门"（原则 47 的假安全感）
+_saved_findings = json.loads((_fixture_out / "findings.json").read_text(encoding="utf-8"))
+check("语法门结果落进 findings.json（不是只活在内存）",
+      (_saved_findings.get("_gate") or {}).get("status") == "ran",
+      str(_saved_findings.get("_gate", "<缺 _gate 键>")))
 
 
 def _gate_without_node():

@@ -21,7 +21,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # 版本号只在这一处声明：CHANGELOG.md 顶部必须与它一致（self_check 会对账，
 # 防"代码一处、文档一处"的漂移，规则 6/27）。发版时改这里 + CHANGELOG + 打 tag。
-VERSION = "0.6.7"
+VERSION = "0.6.8"
 
 DIRECTIVE_RE = re.compile(r"^\s*(?:import|export|part)\s+['\"]([^'\"]+)['\"]", re.M)
 NAME_RE = re.compile(r"^name:\s*([^\s#]+)", re.M)
@@ -2878,7 +2878,6 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     shutil.copyfile(vendor, out_dir / "cytoscape.min.js")
     graph = {"repo": findings["repo"], "nodes": all_nodes, "edges": all_edges}
     (out_dir / "graph.json").write_text(json.dumps(graph, ensure_ascii=False, indent=1), encoding="utf-8")
-    (out_dir / "findings.json").write_text(json.dumps(findings, ensure_ascii=False, indent=1), encoding="utf-8")
 
     tpl = (Path(__file__).resolve().parent / "template.html").read_text(encoding="utf-8")
     stamp = json.dumps({"built": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -2896,7 +2895,10 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     html = re.sub(r"__DATA__|__FINDINGS__|__SRC__|__TITLE__|__STAMP__",
                   lambda m: table[m.group(0)], tpl)
     (out_dir / f"{repo.name}-map.html").write_text(html, encoding="utf-8")
+    # 语法门结果必须**落盘**：只活在内存里，报告和下一个 agent 就看不到"这次到底跑没跑门"（原则 47）。
+    # 页面里嵌的 findings 不含 _gate（门检的就是这一页；加了它就成了"检的和发的不一致"）。
     findings["_gate"] = js_gate(out_dir / f"{repo.name}-map.html")
+    (out_dir / "findings.json").write_text(json.dumps(findings, ensure_ascii=False, indent=1), encoding="utf-8")
     return findings
 
 def main():
