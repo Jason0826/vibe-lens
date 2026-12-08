@@ -253,7 +253,8 @@ core/src ↔ storage，都是父子/内核类型共享）/ 包外 **166**：**12
 
 ## 与 koi 的协作方式
 
-- 反馈在 `docs/handoff-to-koi.md`（第 1 轮 + 第 2 轮），新会话直接读它就知道对家提过什么
+- **反馈记录已收口**：`docs/handoff-to-koi.md`（六轮往返）在 2026-12-08 删除——里面的结论已经落进
+  CHANGELOG 与 §现在到哪了，需要原文查 `git log -- docs/handoff-to-koi.md`（文件留在历史里，不在工作区）
 - 认领/红线的理由写在 `rules/koi.json`，署名用 `koi-lead（经 koi 开发 agent 判定，小灵代写）`
 - **改 koi 代码前先看它能不能编译**（另一边会话常在改，`gates` pre-commit 会拦住）
 
