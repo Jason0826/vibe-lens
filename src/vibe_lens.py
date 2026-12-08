@@ -21,7 +21,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # 版本号只在这一处声明：CHANGELOG.md 顶部必须与它一致（self_check 会对账，
 # 防"代码一处、文档一处"的漂移，规则 6/27）。发版时改这里 + CHANGELOG + 打 tag。
-VERSION = "0.6.11"
+VERSION = "0.6.12"
 
 DIRECTIVE_RE = re.compile(r"^\s*(?:import|export|part)\s+['\"]([^'\"]+)['\"]", re.M)
 NAME_RE = re.compile(r"^name:\s*([^\s#]+)", re.M)
@@ -2039,6 +2039,68 @@ def git_changed_files(repo, from_head, to_head):
     return [ln.strip().replace("\\", "/") for ln in (r.stdout or "").splitlines() if ln.strip()], None
 
 
+HOTSPOT_CHURN_MIN = 10     # 热点门槛：窗口内至少被改这么多次（定义单点，规则 6）
+HOTSPOT_SHOW = 5           # 最多列几条，其余报数（取舍可见，规则 18）
+
+
+def build_hotspots(findings, commits, window):
+    """热点 = churn 高 ∩ 有严重结论。churn 只数"这个文件被改过几次"，不看改了几行——
+    行数会奖励大重构、惩罚小修，方向是错的（design/timeline-hotspots.md 不可逆决定 1）。"""
+    if commits is None:
+        return {"available": False, "window": window, "min_churn": HOTSPOT_CHURN_MIN, "items": [],
+                "why": "git 历史不可用（非 git 仓 / 空仓 / 只读受限）——churn 算不了，不是 0 次"}
+    churn = defaultdict(int)
+    for c in commits:
+        for f in set(c.get("files") or []):
+            churn[f] += 1
+    sev = defaultdict(list)
+    for f in findings.get("orphans") or []:
+        sev[f].append("死码：孤儿")
+    for f in findings.get("test_only") or []:
+        sev[f].append("死码：仅测试引用")
+    for f in findings.get("script_only") or []:
+        sev[f].append("死码：仅脚本引用")
+    for d in findings.get("transitive_dead") or []:
+        sev[d.get("file")].append("死码：传递")
+    for c in findings.get("clones_human") or []:
+        for m in c.get("members") or []:
+            sev[m.get("file")].append(f"重复：{c.get('id')}")
+    for s in findings.get("signals") or []:
+        if s.get("acked") or s.get("structural"):
+            continue
+        if s.get("kind") == "hub" and s.get("file"):
+            sev[s["file"]].append(f"枢纽：扇入 {s.get('fan_in')}")
+        elif str(s.get("kind") or "").startswith("cycle"):
+            for f in s.get("pair") or []:
+                sev[f].append("环成员")
+    for v in (findings.get("rules") or {}).get("violations") or []:
+        for k in ("from_file", "to_file"):
+            if v.get(k):
+                sev[v[k]].append("红线违规")
+    items = [{"file": f, "churn": churn.get(f, 0), "why": sorted(set(why))[:4]}
+             for f, why in sev.items() if churn.get(f, 0) >= HOTSPOT_CHURN_MIN]
+    items.sort(key=lambda x: (-x["churn"], x["file"]))
+    return {"available": True, "window": window, "min_churn": HOTSPOT_CHURN_MIN,
+            "items": items[:HOTSPOT_SHOW], "total": len(items),
+            "dropped": max(0, len(items) - HOTSPOT_SHOW)}
+
+
+def build_timeline(dif):
+    """趋势只在有两次快照时说话。一次快照说"历史上的 churn"可以，说"在变好/变差"不行（规则 20）。"""
+    if not dif:
+        return {"available": False, "snapshots": 1,
+                "why": "只有一次快照——说「在变好/变差」至少要两次（存下这次的 findings.json，下次用 --diff 比）"}
+    c = dif.get("clones") or {}
+    kept = c.get("kept", 0)
+    prev_n = kept + len(c.get("resolved") or [])
+    cur_n = kept + len(c.get("new") or [])
+    return {"available": True, "snapshots": 2,
+            "from": (dif.get("previous") or {}).get("scanned_at"),
+            "to": (dif.get("current") or {}).get("scanned_at"),
+            "clone_clusters": {"from": prev_n, "to": cur_n}}
+
+
+
 def change_audit(prev, cur, dif, repo):
     """这次改动的影响面：碰了哪些枢纽 / 新长或被救活的死码 / 越没越红线 / 生成物与测试动没动。
     只算"形状"，不评"写得对不对"（那是 code review 的活）。"""
@@ -2973,6 +3035,9 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     # 语法门结果必须**落盘**：只活在内存里，报告和下一个 agent 就看不到"这次到底跑没跑门"（原则 47）。
     # 页面里嵌的 findings 不含 _gate（门检的就是这一页；加了它就成了"检的和发的不一致"）。
     findings["_gate"] = js_gate(out_dir / f"{repo.name}-map.html")
+    # 时间线与热点（#8）：churn 来自上面那次 git log（同一份数据，不重跑）；结论全从既有判定取
+    findings["hotspots"] = build_hotspots(findings, commits, history_window)
+    findings["timeline"] = build_timeline(findings.get("diff"))
     # 修复单（#7）：独立产物，不进判定——findings 里只留一个指针（docs/design/fix-tickets.md）
     _tk = build_tickets(findings, repo)
     (out_dir / "tickets.json").write_text(json.dumps(_tk, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -3466,6 +3531,12 @@ def main():
         _ex = f.get("clones_token_exempt") or 0
         print(f"token 克隆 {len(f['clones_token'])} 簇（改了名字的复制粘贴；只报数，不劝修"
               + (f"；白名单豁免 {_ex}" if _ex else "") + "）")
+    _hot = f.get("hotspots") or {}
+    if _hot.get("available") and _hot.get("items"):
+        first = _hot["items"][0]
+        print(f"热点 {_hot['total']} 处（churn ≥ {_hot['min_churn']} 且挂着结论）；"
+              f"先看 {first['file']}（改过 {first['churn']} 次：{'、'.join(first['why'])}）"
+              + (f"；另有 {_hot['dropped']} 处未列" if _hot.get("dropped") else ""))
     print(f"输出 -> {out_dir}")
 
 if __name__ == "__main__":

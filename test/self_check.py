@@ -2002,6 +2002,65 @@ except ValueError:
     _ign_raised = True
 check("白名单条目缺署名（by/at）必须抛——豁免也是一种判断", _ign_raised)
 
+# ---- 时间线与热点（#8）：churn 叠结论 ----
+# 设计稿 docs/design/timeline-hotspots.md：只看 churn 次数；热点 = churn 高 ∩ 有严重结论；
+# 只有一次快照时趋势说"没有基线"，不编。
+_ht_root = Path(tempfile.mkdtemp()) / "hotrepo"
+(_ht_root / "lib").mkdir(parents=True)
+(_ht_root / "pubspec.yaml").write_text("name: hotrepo\n", encoding="utf-8")
+(_ht_root / "lib" / "main.dart").write_text("import 'busy.dart';\nvoid main() { busy(); }\n", encoding="utf-8")
+(_ht_root / "lib" / "orphan.dart").write_text("void nobody() {}\n", encoding="utf-8")
+(_ht_root / "lib" / "busy.dart").write_text("void busy() {}\n", encoding="utf-8")
+
+
+def _ht_git(*args):
+    return subprocess.run(["git", "-C", str(_ht_root), *args], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+
+
+_ht_git("init", "-q")
+_ht_git("config", "user.email", "t@t")
+_ht_git("config", "user.name", "t")
+_ht_git("add", "-A")
+_ht_git("commit", "-q", "-m", "init")
+for i in range(9):      # orphan 与 busy 都被改 10 次：只有 orphan 挂着"死码"这条结论
+    (_ht_root / "lib" / "orphan.dart").write_text(f"void nobody() {{}}\n// touch {i}\n", encoding="utf-8")
+    (_ht_root / "lib" / "busy.dart").write_text(f"void busy() {{}}\n// touch {i}\n", encoding="utf-8")
+    _ht_git("add", "-A")
+    _ht_git("commit", "-q", "-m", f"touch {i}")
+_ht_out = _dtmp() / "hot"
+_ht = vibe_lens.scan(_ht_root, _ht_out, analyze=False,
+                     labels_path=_dtmp() / "htl.json", rules_path=_dtmp() / "htr.json")
+_hot = _ht.get("hotspots") or {}
+check("热点=churn 高 ∩ 有严重结论：改了 10 次的死码文件入选、健康的同频文件不入选",
+      [h["file"] for h in _hot.get("items") or []] == ["lib/orphan.dart"]
+      and "死码" in "".join((_hot.get("items") or [{}])[0].get("why") or []),
+      str(_hot.get("items")))
+check("每条热点带 churn 与「为什么是热点」的证据（不是只有文件名）",
+      (_hot.get("items") or [{}])[0].get("churn") == 10
+      and bool((_hot.get("items") or [{}])[0].get("why")),
+      str((_hot.get("items") or [{}])[0]))
+check("只有一次快照：趋势说「没有基线」，不编在变好/变差",
+      (_ht.get("timeline") or {}).get("available") is False
+      and "两次" in ((_ht.get("timeline") or {}).get("why") or ""),
+      str(_ht.get("timeline")))
+_ht2 = vibe_lens.scan(_ht_root, _dtmp() / "hot2", analyze=False,
+                      labels_path=_dtmp() / "htl2.json", rules_path=_dtmp() / "htr2.json",
+                      diff_path=_ht_out / "findings.json")
+_tl = _ht2.get("timeline") or {}
+check("两次快照：趋势给真实数字（克隆簇 from→to，快照数 2）",
+      _tl.get("available") is True and (_tl.get("clone_clusters") or {}).get("to")
+      == len(_ht2.get("clones_human") or []),
+      str(_tl))
+# 非 git 仓：churn 算不了，写原因，不抛也不编 0
+_ng_out = _dtmp() / "ng"
+_ng = vibe_lens.scan(ROOT / "testdata" / "fixture", _ng_out, analyze=False,
+                     labels_path=_dtmp() / "ngl.json", rules_path=_dtmp() / "ngr.json")
+check("非 git 仓：热点写「算不了 + 原因」，不是 0 次",
+      (_ng.get("hotspots") or {}).get("available") is False
+      and bool((_ng.get("hotspots") or {}).get("why")),
+      str(_ng.get("hotspots")))
+
 print("=" * 40)
 if failures:
     print(f"SELF-CHECK FAIL：{len(failures)} 项不过 -> {failures}")

@@ -3,6 +3,23 @@
 > 给人读的版本账。**版本号只有一个权威**：`src/vibe_lens.py` 的 `VERSION`；
 > 本文件顶部必须与它一致——`test/self_check.py` 每次都会对账，两处各写一遍会当场红。
 
+## [0.6.12] — 2026-12-08
+
+**时间线与热点（候选池 #8）落地**：把 git 的"改了多少次"叠到结论上，治"AI 原地打转"看不见。
+按 [docs/design/timeline-hotspots.md](docs/design/timeline-hotspots.md) 实现：
+
+- `findings.hotspots`：**churn 只数"这个文件被改过几次"**（不看行数——行数会奖励大重构、惩罚小修）；
+  热点 = **churn ≥ `HOTSPOT_CHURN_MIN`（10）∩ 挂着严重结论**（死码 / 重复 / 环成员 / 枢纽 / 红线），
+  没有结论的同频文件不入选；每条带 `why`（哪类结论），列前 5、其余报数；
+- `findings.timeline`：只有 **两次快照** 才说趋势（克隆簇 `from → to`，来自 diff 的 kept/resolved/new）；
+  一次快照写"没有基线"并说怎么补，不编"在变好/变差"；非 git 仓写"churn 算不了 + 原因"，不当 0；
+- churn 复用扫描里已经跑过的 `git log`（同一份数据，不重跑一次 git）；
+- 终端一行：`热点 N 处（churn ≥ 10 且挂着结论）；先看 <文件>（改过 K 次：…）`。
+
+实测 koi（2026-12-08 18:0x，146 文件）：**3 处**——`local_engine.dart` 改过 55 次（挂着重复簇）、
+`local_stack.dart` 20 次、`home_page.dart` 10 次。自检 231 → **236 项**（5 条：churn∩结论才入选 /
+带 churn 与 why / 单快照说没有基线 / 双快照给真实数字 / 非 git 仓写原因）。
+
 ## [0.6.11] — 2026-12-08
 
 **token 级克隆（候选池 #2）落地**：抓"改了名字的复制粘贴"。逐字克隆把它当两段不同代码，
