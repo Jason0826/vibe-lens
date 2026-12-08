@@ -1929,6 +1929,79 @@ check("修复单不进判定：findings 里只有指针（count/file），没有
       and _tk["_tickets"].get("file") == "tickets.json" and "tickets" not in _tk,
       str(_tk.get("_tickets")))
 
+# ---- token 级克隆（#2）：改了名字的复制粘贴 ----
+# 设计稿 docs/design/token-clones.md：独立 kind、不混进人工克隆、默认只报数不劝修、白名单带理由。
+_tok_root = Path(tempfile.mkdtemp()) / "tokrepo"
+(_tok_root / "lib").mkdir(parents=True)
+(_tok_root / "pubspec.yaml").write_text("name: tokrepo\n", encoding="utf-8")
+(_tok_root / "lib" / "main.dart").write_text("import 'alpha.dart';\nimport 'beta.dart';\n"
+                                             "void main() { a(); b(); }\n", encoding="utf-8")
+_alpha = ["void a() {", "  final items = <String>[];", "  for (var i = 0; i < 3; i++) {",
+          "    items.add('alpha $i');", "    items.add('extra $i');", "  }",
+          "  if (items.isEmpty) {", "    return;", "  }",
+          "  final total = items.length;", "  print(items.join(','));", "  print(total);", "}"]
+_beta = ["void b() {", "  final rows = <String>[];", "  for (var k = 0; k < 3; k++) {",
+         "    rows.add('beta $k');", "    rows.add('extra $k');", "  }",
+         "  if (rows.isEmpty) {", "    return;", "  }",
+         "  final count = rows.length;", "  print(rows.join('|'));", "  print(count);", "}"]
+(_tok_root / "lib" / "alpha.dart").write_text("\n".join(_alpha) + "\n", encoding="utf-8")
+(_tok_root / "lib" / "beta.dart").write_text("\n".join(_beta) + "\n", encoding="utf-8")
+_tok_out = _dtmp() / "tok"
+_tokf = vibe_lens.scan(_tok_root, _tok_out, analyze=False,
+                       labels_path=_dtmp() / "tkl.json", rules_path=_dtmp() / "tkr.json")
+_toks = _tokf.get("clones_token") or []
+check("改了名字的复制粘贴抓得到：逐字克隆 0、token 克隆 ≥1",
+      (_tokf.get("clones_human") or []) == [] and len(_toks) >= 1,
+      f'human={len(_tokf.get("clones_human") or [])} token={len(_toks)}')
+check("token 克隆是独立 kind：id 前缀 tok-、不混进 clones_human",
+      all(str(c["id"]).startswith("tok-") for c in _toks)
+      and all(c["id"] not in {x["id"] for x in _tokf.get("clones_human") or []} for c in _toks),
+      str([c["id"] for c in _toks]))
+check("token 克隆只报数、不进健康摘要的分量（重复那一格仍是人工簇数）",
+      [n for n in _tokf["health"]["numbers"] if n["key"] == "dup"][0]["value"]
+      == len(_tokf.get("clones_human") or []),
+      str([n for n in _tokf["health"]["numbers"] if n["key"] == "dup"]))
+check("每簇至少有 2 个成员（同文件滑窗自己叠自己不算克隆）",
+      all(len(c["members"]) >= 2 for c in (_tokf.get("clones_token") or []))
+      and all(len(c["members"]) >= 2 for c in (_tokf.get("clones_human") or [])),
+      str([[len(c["members"]) for c in _tokf.get("clones_token") or []]]))
+
+# 逐字拷贝不该被 token 再报一遍（同一段重复，两种读法只留一种）
+_tokdup_out = _dtmp() / "tokdup"
+_tokdup = vibe_lens.scan(ROOT / "testdata" / "fixture", _tokdup_out, analyze=False,
+                         labels_path=_dtmp() / "tdl.json", rules_path=_dtmp() / "tdr.json")
+_human_spans = {frozenset((m["file"], m["start"], m["end"]) for m in c["members"])
+                for c in _tokdup.get("clones_human") or []}
+check("逐字克隆不会被 token 再报一遍（同一段重复只留一种读法）",
+      not ({frozenset((m["file"], m["start"], m["end"]) for m in c["members"])
+            for c in _tokdup.get("clones_token") or []} & _human_spans),
+      f'human={len(_human_spans)} token={len(_tokdup.get("clones_token") or [])}')
+
+# 白名单：显式、带理由与署名；缺署名必须抛
+_ign = _dtmp() / "tok-ignore.json"
+_ign.write_text(json.dumps({"repo": "tokrepo", "entries": [
+    {"file": "lib/alpha.dart", "anchor": "void a() {", "why": "这两段是同一份模板的两个实例",
+     "by": "self_check", "at": "2026-12-08T17:45+08:00"}]}, ensure_ascii=False), encoding="utf-8")
+_tokf2 = vibe_lens.scan(_tok_root, _dtmp() / "tok2", analyze=False,
+                        labels_path=_dtmp() / "tkl2.json", rules_path=_dtmp() / "tkr2.json",
+                        token_ignore_path=_ign)
+_ex = [c for c in _tokf2.get("clones_token") or [] if c.get("exempt")]
+check("白名单命中要标出来（豁免 = 已豁免 + 理由），并且报出豁免了几条",
+      len(_ex) >= 1 and bool(_ex[0].get("why")) and (_tokf2.get("clones_token_exempt") or 0) >= 1,
+      str(_ex[:1]))
+_bad_ign = _dtmp() / "tok-ignore-bad.json"
+_bad_ign.write_text(json.dumps({"repo": "tokrepo", "entries": [
+    {"file": "lib/alpha.dart", "anchor": "void a() {", "why": "缺署名"}]}, ensure_ascii=False),
+    encoding="utf-8")
+try:
+    vibe_lens.scan(_tok_root, _dtmp() / "tok3", analyze=False,
+                   labels_path=_dtmp() / "tkl3.json", rules_path=_dtmp() / "tkr3.json",
+                   token_ignore_path=_bad_ign)
+    _ign_raised = False
+except ValueError:
+    _ign_raised = True
+check("白名单条目缺署名（by/at）必须抛——豁免也是一种判断", _ign_raised)
+
 print("=" * 40)
 if failures:
     print(f"SELF-CHECK FAIL：{len(failures)} 项不过 -> {failures}")

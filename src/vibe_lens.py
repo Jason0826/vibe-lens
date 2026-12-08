@@ -21,7 +21,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # 版本号只在这一处声明：CHANGELOG.md 顶部必须与它一致（self_check 会对账，
 # 防"代码一处、文档一处"的漂移，规则 6/27）。发版时改这里 + CHANGELOG + 打 tag。
-VERSION = "0.6.10"
+VERSION = "0.6.11"
 
 DIRECTIVE_RE = re.compile(r"^\s*(?:import|export|part)\s+['\"]([^'\"]+)['\"]", re.M)
 NAME_RE = re.compile(r"^name:\s*([^\s#]+)", re.M)
@@ -1242,6 +1242,50 @@ def dead_references(dead_paths, texts, resolved=None):
 
 PUNCT = re.compile(r"^[\s{}\[\]();,]+$")
 LINE_COMMENT = re.compile(r"//.*$")
+# token 级克隆的归一化（#2）：标识符/字符串/数字都抹成占位符，抓"改了名字的复制粘贴"。
+# 不抹关键字——那会让所有 if/for 骨架互相相等，噪声会把真信号埋掉。
+TOKEN_STR = re.compile(r"'([^'\\\n]|\\.)*'|\"([^\"\\\n]|\\.)*\"")
+TOKEN_NUM = re.compile(r"\b\d+(?:\.\d+)?\b")
+TOKEN_ID = re.compile(r"[A-Za-z_$][\w$]*")
+TOKEN_KEEP = {"if", "for", "while", "return", "final", "var", "const", "void", "await", "async",
+              "import", "from", "export", "class", "extends", "implements", "try", "catch",
+              "else", "switch", "case", "break", "continue", "throw", "new", "this", "super",
+              "print", "true", "false", "null", "function", "let", "def", "async"}
+
+def norm_tokens(text):
+    """[(原始行号, 归一化文本)]——同 norm_lines 的口径，但把标识符/字符串/数字抹掉。"""
+    out = []
+    for no, raw in enumerate(text.splitlines(), 1):
+        line = LINE_COMMENT.sub("", raw).strip()
+        if not line or PUNCT.match(line):
+            continue
+        line = TOKEN_STR.sub("$STR", line)
+        line = TOKEN_NUM.sub("$NUM", line)
+        line = TOKEN_ID.sub(lambda m: m.group(0) if m.group(0) in TOKEN_KEEP else "$ID", line)
+        out.append((no, re.sub(r"\s+", " ", line)))
+    return out
+
+
+def load_token_ignores(path: Path, repo_name: str = None):
+    """token 克隆的白名单：每条必须带 file/anchor/why/by/at（豁免也是一种判断，规则 53）。
+    文件不存在 = 没有白名单（返回 []），不是错误。"""
+    p = Path(path)
+    if not p.is_file():
+        return []
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except ValueError as e:
+        raise ValueError(f"白名单不是合法 JSON：{p}（{e}）") from e
+    if repo_name and data.get("repo") and data["repo"] != repo_name:
+        raise ValueError(f"这份白名单属于 {data['repo']!r}，不是 {repo_name!r}：{p}")
+    out = []
+    for i, e in enumerate(data.get("entries") or []):
+        missing = [k for k in ("file", "anchor", "why", "by", "at") if not e.get(k)]
+        if missing:
+            raise ValueError(f"白名单第 {i + 1} 条缺字段：{', '.join(missing)}——豁免要留理由与署名")
+        out.append(e)
+    return out
+
 
 def norm_lines(text):
     """[(原始行号, 归一化文本)]——跳过空行/纯标点/注释，保留真实行号。"""
@@ -1253,7 +1297,10 @@ def norm_lines(text):
         out.append((no, re.sub(r"\s+", " ", line)))
     return out
 
-def find_clones(files, rel):
+def find_clones(files, rel, norm=None, id_prefix="clone"):
+    """逐字克隆：同一段归一化文本在窗口里出现两次以上。
+    norm / id_prefix 是给 token 级克隆复用的（同一套窗口与归并逻辑，只换"怎么读一行"）。"""
+    norm = norm or norm_lines
     table = defaultdict(list)   # hash -> [(file, norm_idx, first_orig, last_orig, window_texts)]
     raws = {}                   # 原文行缓存：anchor 要用原文（归一化过的文本不能给人 grep）
     texts = {}                  # 同一份原文给"生成物"判据用（别为了打标再读一遍）
@@ -1261,7 +1308,7 @@ def find_clones(files, rel):
         text = f.read_text(encoding="utf-8", errors="replace")
         raws[f] = text.splitlines()
         texts[f] = text
-        lines = norm_lines(text)
+        lines = norm(text)
         for i in range(0, max(0, len(lines) - WIN + 1)):
             window = lines[i:i+WIN]
             h = hashlib.md5("\n".join(t for _, t in window).encode()).hexdigest()[:12]
@@ -1308,6 +1355,8 @@ def find_clones(files, rel):
                 groups.append([e])
         kept = [max(g, key=lambda e: e[2] - e[1]) for g in groups]   # 每组只留最长的那条
         L = min(e[2] - e[1] + 1 for e in kept)                        # 裁齐到公共长度：区间就是那段重复本身
+        if len(kept) < 2:
+            continue          # 同文件内互相重叠的窗口被归并成一条：那不是"两处重复"，是滑窗的残影
         members = []
         for f, a, b, w in kept:
             raw = raws.get(f) or []
@@ -1319,7 +1368,7 @@ def find_clones(files, rel):
         files_in = {m["file"] for m in members}
         # 稳定 id：按**重复的内容**取哈希，行号上下挪动 id 不变（提交信息里能写"消掉 clone-xxxx"）
         biggest = max(kept, key=lambda e: e[2] - e[1])
-        cid = "clone-" + hashlib.md5("\n".join(biggest[3]).encode()).hexdigest()[:12]
+        cid = f"{id_prefix}-" + hashlib.md5("\n".join(biggest[3]).encode()).hexdigest()[:12]
         result.append({
             "id": cid,
             "span": L,
@@ -1761,6 +1810,12 @@ def scan_package(repo, pkg, pkg_name, det, analyze, fileset, owner, registry, hi
     clones = find_clones(src_files, rel)
     human = [c for c in clones if not c["all_generated"]]
     generated = [c for c in clones if c["all_generated"]]
+    # token 级克隆（#2）：同一套窗口/归并，只把"怎么读一行"换成抹掉标识符与字面量。
+    # 独立 kind：不混进 clones_human、不进共变率、不进健康摘要（默认只报数不劝修）。
+    clones_token = find_clones(src_files, rel, norm=norm_tokens, id_prefix="tok")
+    human_spans = {frozenset((m["file"], m["start"], m["end"]) for m in c["members"]) for c in human}
+    clones_token = [c for c in clones_token
+                    if frozenset((m["file"], m["start"], m["end"]) for m in c["members"]) not in human_spans]
 
     analyzer = det.analyze(repo, pkg) if analyze else None
 
@@ -1813,6 +1868,7 @@ def scan_package(repo, pkg, pkg_name, det, analyze, fileset, owner, registry, hi
                                            dict(src_texts, **side_texts), resolved),
         "standalone_scripts": [rel(f) for f in standalone],
         "clones_human": human, "clones_generated_count": len(generated),
+        "clones_token": clones_token,
         "analyzer": analyzer,
         "graph": {"nodes": nodes, "edges": edges_out},
         "lib_texts": src_texts, "search_edges": search_edges,
@@ -2590,7 +2646,7 @@ def git_head(repo: Path):
 
 def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rules_path: Path = None,
          diff_path: Path = None, history_window: int = 200,
-         semgrep_config: Path = None, eyes_net: bool = False):
+         semgrep_config: Path = None, eyes_net: bool = False, token_ignore_path: Path = None):
     repo = repo.resolve()
     out_dir = Path(out_dir).resolve()
     labels_path = Path(labels_path).resolve() if labels_path else default_labels_path(repo)
@@ -2664,6 +2720,21 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
             c["co_change"] = {"window": history_window, "commits_touching": None,
                               "commits_together": None, "rate": None,
                               "reason": "历史不可用，这段重复是活是死判不了"}
+    # token 级克隆（#2）：跨包合并 + 白名单豁免。它**不进共变率、不进 diff、不进健康摘要**——
+    # 默认只报数不劝修（设计稿 token-clones.md 的不可逆决定 1：先让 kind 站住，再谈进不进威胁清单）。
+    merged_token = sorted([c for p in packages for c in p.get("clones_token") or []
+                           if not c.get("all_generated")], key=lambda c: -c["span"])
+    token_generated = sum(1 for p in packages for c in p.get("clones_token") or []
+                          if c.get("all_generated"))
+    ignores = load_token_ignores(token_ignore_path or (LABELS_DIR / "token-clone-ignore.json"),
+                                 repo.name)
+    for c in merged_token:
+        mates = {(m["file"], m["anchor"]) for m in c["members"]}
+        hit = next((e for e in ignores if (e["file"], e["anchor"]) in mates), None)
+        c["kind"] = "token"
+        c["exempt"] = bool(hit)
+        c["why"] = hit.get("why") if hit else None
+        c["by"] = hit.get("by") if hit else None
     findings = {
         "schema_version": SCHEMA_VERSION,
         "snapshot": {
@@ -2687,6 +2758,10 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
         # import 图答不了这个（字符串里点名、脚本按路径调它，都不算 import）
         "dead_references": {k: v for p in packages for k, v in (p.get("dead_references") or {}).items()},
         "clones_human": merged_clones,
+        # token 级克隆（#2）：独立 kind，只报数；白名单命中标 exempt 并报豁免条数
+        "clones_token": merged_token,
+        "clones_token_exempt": sum(1 for c in merged_token if c.get("exempt")),
+        "clones_token_generated_count": token_generated,
         "history": history,
         "clones_generated_count": sum(p["clones_generated_count"] for p in packages),
         # 生成物清单（koi 的 agent 要的）：打标不是过滤，文件都还在，这份清单只是让
@@ -3200,6 +3275,8 @@ def main():
                     help="semgrep 的规则文件或目录（本工具不联网拉规则；不给就报「缺规则配置」）")
     ap.add_argument("--eyes-net", action="store_true",
                     help="允许需要联网的眼线（npm audit 查 registry）跑；默认不替你联网")
+    ap.add_argument("--token-ignore", default=None, metavar="PATH",
+                    help="token 克隆的白名单（默认 labels/token-clone-ignore.json；每条要带理由与署名）")
     ap.add_argument("--out", default=None, help="产物目录（默认 out/<仓库名>/）")
     ap.add_argument("--labels", default=None, help="标注库文件（默认 labels/<仓库名>.json）")
     ap.add_argument("--set-label", action="append", default=[], metavar="板块=职责",
@@ -3275,7 +3352,8 @@ def main():
                  rules_path=rules_path, diff_path=Path(args.diff) if args.diff else None,
                  history_window=args.history_window,
                  semgrep_config=Path(args.semgrep_config) if args.semgrep_config else None,
-                 eyes_net=args.eyes_net)
+                 eyes_net=args.eyes_net,
+                 token_ignore_path=Path(args.token_ignore) if args.token_ignore else None)
     except ValueError as e:
         # 坏规则文件 / 坏 JSON / 规则库属于别的仓 / 旧产物口径不符：都给一句人话，不甩 traceback
         sys.exit(str(e))
@@ -3384,6 +3462,10 @@ def main():
         except (OSError, ValueError):
             pass
         print(f"修复单 {_tkinfo['count']} 张{first} -> {out_dir / 'tickets.md'}")
+    if f.get("clones_token"):
+        _ex = f.get("clones_token_exempt") or 0
+        print(f"token 克隆 {len(f['clones_token'])} 簇（改了名字的复制粘贴；只报数，不劝修"
+              + (f"；白名单豁免 {_ex}" if _ex else "") + "）")
     print(f"输出 -> {out_dir}")
 
 if __name__ == "__main__":

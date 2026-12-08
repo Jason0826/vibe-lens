@@ -48,6 +48,10 @@ python src/vibe_lens.py --repo <路径> --eyes-net               # 允许 npm au
 # 自审（它审自己）：只读约束只给别人的仓，`--repo .` 时 out/ labels/ rules/ 是自己的家
 python src/vibe_lens.py --repo .
 
+# token 级克隆（改了名字的复制粘贴）：默认只报数、不劝修；白名单要带理由与署名
+python src/vibe_lens.py --repo <路径> --no-analyze            # 终端会多一行 token 克隆 N 簇
+python src/vibe_lens.py --repo <路径> --token-ignore labels/token-clone-ignore.json
+
 # 修复单（看见 → 治好）：扫描完会在 out/<仓库名>/ 落两份处方，不进 findings 的判定
 #   tickets.json（给 agent）/ tickets.md（给人）：一张单五段 = id / kind / where / why / done
 python src/vibe_lens.py --repo <路径> --no-analyze && cat out/<仓库名>/tickets.md
@@ -404,8 +408,9 @@ v0.6.4 修完口径后重测（23:3x，标注集跟着发现一起收敛）：
 | 眼线执行 v0.1 | **装了就跑**（P1 第二刀）：gitleaks（密钥，离线 + `--redact`，**按源码根扫**不扫 .git）、semgrep（`--semgrep-config` 指规则，本工具不联网拉）、npm audit（`--eyes-net` 才联网）。结果归一成 `file:line:code` 进同一份 findings；跑不成（退出码异常 / 没报告 / JSON 坏）= `failed`，绝不冒充 0 条；`.cmd` 包装（npm）经 `cmd /c` 调。实测：koi gitleaks 139 文件 0 条、semgrep（eval 临时规则）26 条、soulbridge npm audit 0 条。自检 180 → 190 项 | ✅ 2026-12-08 |
 | 自审 v0.1 | **它终于能审自己**（P2）：Python 探测器（pyproject + src-layout，`__main__` 守卫算入口）+ `python -m compileall` 眼线（**只声称语法**，不冒充类型检查）。自审例外：`--repo .` 时 out/·labels/·rules/ 是自己的家，只读约束只给别人的仓。顺手修两个真问题：`build_faces.py` 模块级代码（import 即执行）收进 `main()`、`--repo .` 时产物掉进 `out/` 根（`Path(".").name` 为空）。实测本仓 48 源文件 / 5 包：**产品代码 0 死码**，所有死码与克隆都在 testdata 夹具里。自检 190 → 199 项 | ✅ 2026-12-08 |
 | 改动体检 v0.1 | **这次动了什么**（P3，贴近 code review 的那一半）：`--diff` 之外新增 `findings.diff.audit`——用两次快照的 HEAD 跑 `git diff --name-only`，把改动分成 产品/测试/包外/生成物/删除 五类，点名**碰到的枢纽**（扇入）、**新长与消掉的死码**、**踩没踩红线**（没立红线就说"判不了"）、**测试动没动**；同一棵树重扫说"没有改动可体检"，不编。终端 / 对比弹窗 / 开工单三处渲染同一份 headline。自检 199 → 209 项 | ✅ 2026-12-08 |
-| 机器接口 v0.1 | **agent 读图的标准格式**（#10，按 `docs/design/machine-interface.md` 实现）：`--mcp` 以 MCP 服务器跑在 stdio，三个只读工具 `vibe_lens_health`（文件数 + 健康三组 + 最该看的点 + 眼线状态）/ `vibe_lens_trace`（关键词 → 命中 + 反向闭包 + 受影响测试）/ `vibe_lens_diff`（身份级差异 + 改动体检）。参数是显式 schema（`repo` 必填，不替调用方猜）；未注册工具 / 缺必填 / 坏 JSON 都有明确错误且服务器不退出；工具失败回 `isError`；**扫描日志全部改道 stderr**（stdout 只出协议）。实测 koi：146 文件 / trace 5 命中 / diff 走通审计。自检 210 → 224 项 | ✅ 2026-12-08 |
-| 修复单 v0.1 | **看见 → 治好**（#7，按 `docs/design/fix-tickets.md` 实现）：扫描时在 `out/<repo>/` 落 `tickets.json` + `tickets.md`，一张单五段（`id` / `kind` / `where` / `why` / `done`）。id 复用发现的稳定身份（`dead|文件`、`clone|id`、`cycle|kind|成员`、`hub|文件`、`redline|…`），`done` 按类写死判据（死码接上或删 / 克隆按共变率分「该抽」与「别硬抽」 / 环给最小断点 / 枢纽认领或拆分 / 红线改方向）。**独立产物、不进判定**：findings 里只有 `_tickets: {count, file}` 指针；干净仓零张单；排序按严重度、不出总分。实测 koi：10 张（1 仅脚本 + 6 克隆 + 1 文件环 + 2 枢纽）。自检 218 → 224 项 | ✅ 2026-12-08 |
+| 机器接口 v0.1 | **agent 读图的标准格式**（#10，按 `docs/design/machine-interface.md` 实现）：`--mcp` 以 MCP 服务器跑在 stdio，三个只读工具 `vibe_lens_health`（文件数 + 健康三组 + 最该看的点 + 眼线状态）/ `vibe_lens_trace`（关键词 → 命中 + 反向闭包 + 受影响测试）/ `vibe_lens_diff`（身份级差异 + 改动体检）。参数是显式 schema（`repo` 必填，不替调用方猜）；未注册工具 / 缺必填 / 坏 JSON 都有明确错误且服务器不退出；工具失败回 `isError`；**扫描日志全部改道 stderr**（stdout 只出协议）。实测 koi：146 文件 / trace 5 命中 / diff 走通审计。自检 210 → 231 项 | ✅ 2026-12-08 |
+| 修复单 v0.1 | **看见 → 治好**（#7，按 `docs/design/fix-tickets.md` 实现）：扫描时在 `out/<repo>/` 落 `tickets.json` + `tickets.md`，一张单五段（`id` / `kind` / `where` / `why` / `done`）。id 复用发现的稳定身份（`dead|文件`、`clone|id`、`cycle|kind|成员`、`hub|文件`、`redline|…`），`done` 按类写死判据（死码接上或删 / 克隆按共变率分「该抽」与「别硬抽」 / 环给最小断点 / 枢纽认领或拆分 / 红线改方向）。**独立产物、不进判定**：findings 里只有 `_tickets: {count, file}` 指针；干净仓零张单；排序按严重度、不出总分。实测 koi：10 张（1 仅脚本 + 6 克隆 + 1 文件环 + 2 枢纽）。自检 218 → 231 项 | ✅ 2026-12-08 |
+| token 级克隆 v0.1 | **改了名字的复制粘贴也抓得到**（#2，按 docs/design/token-clones.md 实现）：字符串→`$STR`、数字→`$NUM`、标识符→`$ID`（关键字保留），窗口与归并复用逐字克隆那一套。**独立 kind** `findings.clones_token`（前缀 `tok-`）：不混进人工簇、不进共变率/健康分量/diff/修复单；默认只报数不劝修；生成物簇单列；同 span 的逐字重复不重复报。白名单 `labels/token-clone-ignore.json`（`--token-ignore`）：每条要 file/anchor/why/by/at，缺署名必抛；命中标 exempt 并报条数。实测 koi：38 簇（146 文件）。自检 224 → 231 项 | ✅ 2026-12-08 |
 | 精确率评测 v0.1 | **"报得准"要有数**：`eval/precision.py` + `eval/labels/<仓>.json`——每条开放发现标「真 / 假 / 判不了」+ 依据 + 署名 + 时间，按 kind 分开算精确率（四种主张不同，**不合并总分**，规则 51）；没标注的不算通过；发现没了而标注还在 = 陈旧标注，点名。koi 18 条 / soulbridge 9 条全标完：koi 死码 0/1 · 克隆 4/5 · 环 0/10 · 枢纽 2/2（真 6/18），soulbridge 0/1 · 1/3 · 0/2 · 3/3（真 4/9）。读数是"下一件做什么"：环这一栏目前是噪声（父板块当杂项桶 / 内核与组装根同目录 / 页面互跳）、克隆要看语义（门面与迁移快照不算重复）。顺手标出三处口径缺口（side 脚本引用者、dead_references 同名误配、板块环粒度）。自检 157 → 170 项；变异两次证有牙 | ✅ 2026-12-07 |
 | 口径修正 v0.1 | **评测反哺判据**（P0 收尾）：① 脚本（`tool/` · `bin/` · `scripts/`）的 import 也算引用者，死码多一档 `script_only`（脚本是活代码的弱证据，单列不混进测试档）；② `dead_references` 对 import 行做解析校验，同名不同目录不再误配（字符串/脚本路径里的名字照旧算）；③ 新增 `cycle_shape`：板块环分「结构性」（父子板块 / 组装根接线）与「真缠绕」，结构性环单列不进待处理、但不消失，真缠绕照旧给断点候选——反证过"两个文件互引不算结构性"。实测 koi 待处理 **12 → 3**、soulbridge **5 → 3**；精确率 **koi 6/18 → 7/9、soulbridge 4/9 → 4/7**（假发现变真、噪声退场）。形状 `SCHEMA_VERSION` 5→6（旧产物拒比）；自检 170 → 180 项，变异 7/7 | ✅ 2026-12-07 |
 
@@ -413,7 +418,7 @@ v0.6.4 修完口径后重测（23:3x，标注集跟着发现一起收敛）：
 
 ```powershell
 python src/vibe_lens.py --version   # vibe-lens 0.6.6（唯一权威在 src/vibe_lens.py 的 VERSION）
-python test/self_check.py    # 224 项断言 / 13–20 秒（2026-12-08 实测；含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 假 tsc / 假眼线夹具）
+python test/self_check.py    # 231 项断言 / 13–20 秒（2026-12-08 实测；含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 假 tsc / 假眼线夹具）
 python test/mutate_check.py  # 测试的牙齿：七处变异必须全红 / 约 105–215 秒（随负载波动）
 python eval/precision.py --repo koi   # 精确率：按标注集算每个 kind 的精确率（慢检查，不进 quick-test）
 ```
