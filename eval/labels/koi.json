@@ -1,7 +1,7 @@
 {
   "repo": "koi",
   "schema_version": 1,
-  "labeled_at": "2026-12-08T17:15+08:00",
+  "labeled_at": "2026-12-09T14:10+08:00",
   "labeled_by": "lead",
   "note": "标注的是工具的**建议动作**对不对（不是数字算得对不对）：dead=该删/该接，clone=该抽，cycle=该拆，hub=该认领。标那时 koi HEAD e76b0ec、137 源文件、18 条开放发现。",
   "findings": {
@@ -35,12 +35,6 @@
       "by": "lead",
       "at": "2026-12-07T23:10+08:00"
     },
-    "clone|clone-08c067709070": {
-      "verdict": "true",
-      "why": "local_stack 里三处 _engine?.reload(...) 的 7 个具名参数完全相同（live 506-514、rule 592-600、emby 666-674）。抽一个 _reloadEngine() 即可；共变率 0.0 说明三份各自改过，正是漏改的风险点。",
-      "by": "lead",
-      "at": "2026-12-07T23:10+08:00"
-    },
     "cycle|file|ui/lib/src/pages/media_card_route.dart|ui/lib/src/pages/media_page.dart|ui/lib/src/pages/search_page.dart|ui/lib/src/pages/search_route.dart": {
       "verdict": "false",
       "why": "四条边都是页面间的 push 路由（媒体页开搜索页、搜索页开卡片页、搜索路由开搜索页、卡片路由开媒体页）。Flutter 页面互相跳转是导航行为，不是模块缠绕；这条环是「把页面当模块算」的必然产物。",
@@ -64,6 +58,30 @@
       "why": "源运行时端口（ADR-0008 的接缝）：core 只认识“一种站型能做什么”，实现住在 runtimes/<id>/、由 local_stack 这个组装根注册。扇入大是设计（每个 runtime 实现它、core 按它调用）；改它=改所有站型的契约，确实值得认领。",
       "by": "lead",
       "at": "2026-12-08T08:30+08:00"
+    },
+    "clone|clone-394e2fb48d19": {
+      "verdict": "true",
+      "why": "local_stack 里同一次 engine.reload(...) 调用（含 8 个参数）在四个入口重复了四份；共变 33%——改引擎参数时常只改其中一两处，最容易漏。抽一个 _reloadEngine() 能一次收掉四份。",
+      "by": "lead",
+      "at": "2026-12-09T14:10+08:00"
+    },
+    "clone|clone-691d0b4c9e2c": {
+      "verdict": "true",
+      "why": "profile_service 的 history 与 favorites 两段解析各自内联了同一张 8 字段 map（siteId/mediaId/title/episode*/positionMs/durationMs/updatedAt），字段名与取值规则逐字相同；抽一个 _historyItem(map) 构造器即可，字段增删时不会漏一边。",
+      "by": "lead",
+      "at": "2026-12-09T14:10+08:00"
+    },
+    "hub|ui/lib/src/plugins/plugin_loader.dart": {
+      "verdict": "true",
+      "why": "通用插件加载器（发现→校验→启用/禁用落盘→有效槽查询），UI 经 plugin_api、core 经 local_stack 直接用它；扇入 11 是设计上的基础设施入口，不是偶然耦合。",
+      "by": "lead",
+      "at": "2026-12-09T14:10+08:00"
+    },
+    "hub|ui/lib/src/plugins/plugin_manifest.dart": {
+      "verdict": "true",
+      "why": "plugin.json 的唯一权威定义（解析/校验/compat 写侧），loader、UI 与测试都从它取形状；扇入 10 说明它是契约层，改它会波及所有插件路径——正是枢纽该被看见的理由。",
+      "by": "lead",
+      "at": "2026-12-09T14:10+08:00"
     }
   },
   "label_history": [
@@ -74,6 +92,14 @@
       "at": "2026-12-07T23:10+08:00",
       "dropped": "2026-12-08T17:15+08:00",
       "reason": "koi 改了目录结构（plugins/ 挪过），扇入掉到阈值下，这条枢纽不再存在"
+    },
+    {
+      "key": "clone|clone-08c067709070",
+      "why": "local_stack 里三处 _engine?.reload(...) 的 7 个具名参数完全相同（live 506-514、rule 592-600、emby 666-674）。抽一个 _reloadEngine() 即可；共变率 0.0 说明三份各自改过，正是漏改的风险点。",
+      "by": "lead",
+      "at": "2026-12-07T23:10+08:00",
+      "dropped": "2026-12-09T14:10+08:00",
+      "reason": "koi 改了 local_stack 的装配块，这一簇被新簇替代（内容 id 变了）"
     }
   ]
 }
