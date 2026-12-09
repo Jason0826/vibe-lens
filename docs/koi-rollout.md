@@ -55,6 +55,9 @@ stdout 只出协议消息，扫描日志走 stderr。
 **标注标准**（开发时就写好，让精确率一直绿）：[docs/labeling-standard.md](labeling-standard.md)
 ——三态判据（true/false/unclear）逐 kind 写死、稳定键格式、什么时候补标、可直接贴进 agent 配置的 prompt。
 
+**要给 koi 的话，只发这一页**：[docs/koi-agent-brief.md](koi-agent-brief.md)
+——A 段贴 koi 的 AGENTS.md、B 段初始化标注文件、C 段贴 koi 的 CI；其余是判据与边界。
+
 ## 给 koi 的三条使用建议
 
 1. **先看 `tickets.md` 的排序**：它按严重度（红线 > 死码 > 重复 > 环 > 枢纽）；每张单的 `done` 就是验收线，
