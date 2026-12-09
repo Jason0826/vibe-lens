@@ -1495,11 +1495,20 @@ _eye_root = Path(tempfile.mkdtemp()) / "eyerepo"
 
 
 def _fake_bin(dirpath, name, body):
-    """造一个假工具：name.cmd 包一层 python，shutil.which 能认出来（PATHEXT 带 .CMD）。"""
+    """造一个假工具，能被 shutil.which 找到——**跨平台**：
+    - POSIX：写 `name`（shebang + 可执行位）；`which` 只认同名可执行文件，不认 `name.py`
+    - Windows：写 `name.cmd` 包一层 python（PATHEXT 带 .CMD；CreateProcess 不认它，`_tool_argv` 会 cmd /c）
+    2026-12-09：CI 在 ubuntu 上红在「自检」，根因就是这里只会造 .cmd——
+    真机上"装了就跑"那组全部报 missing。造假工具也得按目标平台造。"""
     dirpath = Path(dirpath)
     dirpath.mkdir(parents=True, exist_ok=True)
     (dirpath / f"{name}.py").write_text(body, encoding="utf-8")
-    (dirpath / f"{name}.cmd").write_text(f'@python "%~dp0{name}.py" %*\r\n', encoding="utf-8")
+    if os.name == "nt":
+        (dirpath / f"{name}.cmd").write_text(f'@python "%~dp0{name}.py" %*\r\n', encoding="utf-8")
+    else:
+        exe = dirpath / name
+        exe.write_text(f'#!/usr/bin/env python3\n{body}', encoding="utf-8")
+        exe.chmod(0o755)
     return dirpath
 
 
