@@ -23,7 +23,7 @@ DESIGN_INDEX = ROOT / "docs" / "design" / "README.md"
 WORK = ROOT / "docs" / "work"
 
 BLOCK_RE = re.compile(
-    r"<!-- BEGIN: principles \(generated\) sha256=(\S+) -->\n([\s\S]*?)\n<!-- END: principles -->"
+    r"<!-- BEGIN: (\S+) \(generated\) sha256=(\S+) -->\n([\s\S]*?)\n<!-- END: \1 -->"
 )
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 
@@ -68,7 +68,7 @@ def check_principles_block():
             f"{len(outside.encode('utf-8'))} 字节",
         )
         return len(outside.encode("utf-8"))
-    declared, body = m.group(1), m.group(2).strip()
+    declared, body = m.group(2), m.group(3).strip()
     actual = hashlib.sha256(body.encode("utf-8")).hexdigest()
     check("生成块未被手改（哈希对得上）", actual == declared, f"声明 {declared[:12]}… / 实际 {actual[:12]}…")
     outside = text[: m.start()] + text[m.end():]
