@@ -4,7 +4,7 @@
 - merge-gate: `python -m compileall src test` + quick-test + `python test/mutate_check.py` + `python test/goals_check.py` + `python eval/precision.py --repo koi`
 - high-risk: `src/vibe_lens.py` · `testdata/fixture/` · `src/template.html`
 
-<!-- BEGIN: principles (generated) sha256=7942fff1f821b5288b08233600c6233909659ea180a4ffe85cf9ca834302004b -->
+<!-- BEGIN: principles (generated) sha256=154463562e6d2c4619b6c9bf2ec9a3e341315159c30e5785082ba8bc9f48747c -->
 ## 一、动手之前
 
 1. **先说清再动手**：为什么改 / 怎么做 / 影响面 / 怎么验。给不出影响面的改动不开工。
@@ -136,7 +136,7 @@
     ③ **登记**：剩下的判断逐条登记为「人工 review」，写清它防的是哪个具体错误；指不出就删；
     ④ **消融**：要保留一段较大的文本，先做盲法对照（去掉 vs 保留，同一任务各跑多次），
     按事先写好的通过线判定；测不出增量就删。
-    入口文件只放三样：能跑的命令、雷区、指针。设字节预算（默认 8KB），超了先删再加。
+    手写面只放三样：能跑的命令、雷区、指针；原文由渲染提供，不算手写面。手写面预算 8KB（生成块不算），超了先删再加。
     判据：每一句都能指到一个检查、一次人工 review、或一个具体失败；指不出的句子删。
     机器面：体量预算、命令齐全、链接可解析、生成块哈希（principles 工具已实现）。
 <!-- END: principles -->
