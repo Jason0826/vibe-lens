@@ -24,6 +24,13 @@ jobs:
       - name: 语法
         run: python -m compileall -q src test
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: steering 对账（principles 生产者可达时强制；只 checkout 本仓时 SKIP）
+        run: node scripts/check-principles-sync.mjs
+
       - name: steering（生成块/链接/工作单/体量）
         run: python test/steering_check.py
 
