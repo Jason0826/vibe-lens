@@ -24,6 +24,9 @@ jobs:
       - name: 语法
         run: python -m compileall -q src test
 
+      - name: steering（生成块/链接/工作单/体量）
+        run: python test/steering_check.py
+
       - name: 自检（全部断言）
         run: python test/self_check.py
 
