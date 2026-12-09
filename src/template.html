@@ -123,6 +123,11 @@
   <div id="matrix" hidden><div class="mxhead"><b>板块邻接矩阵</b><span class="dim2">行 = 依赖方，列 = 被依赖方；格子里的数字是 import 条数。点一格 → 回图上只看这两个板块。</span><span class="x" onclick="closeMatrix()">✕</span></div><div id="mxgrid"></div></div>
   <div id="rail">
     <div id="diffChip" style="display:none;cursor:pointer;margin:0 0 10px;padding:7px 10px;border-radius:6px;border:1px solid #2a3f57;background:#0d1726;font-size:12px" title="点它看谁好了、谁坏了"></div>
+    <div id="goals">
+      <h2>▍目标验收<span id="goalsum" style="float:right;letter-spacing:0;color:var(--dim)"></span></h2>
+      <div class="hint" style="margin:-4px 0 6px">判「当初说的事做到没有」——和上面的体检是两把尺子，不合成分数。</div>
+      <div id="goalsList"></div>
+    </div>
     <h2>▍威胁清单（点它 → 全图变暗只亮现场）</h2>
     <div id="clusters"></div>
     <h2>▍死码与黄色候选（点它 → 定位+问题单）</h2>
@@ -152,7 +157,7 @@
   <span class="dot" style="background:transparent;border:2px solid #f59e0b;width:6px;height:6px"></span><b>橙圈 = 参与克隆</b>（可与死码叠加：红点+橙圈 = 既死又在被抄）· 框=板块 · 线=import（**默认只画聚焦节点的线**，点「连线：聚焦」可全开）
 </div>
 <script>
-const G = __DATA__, F = __FINDINGS__, STAMP = __STAMP__, SRC = __SRC__;
+const G = __DATA__, F = __FINDINGS__, STAMP = __STAMP__, SRC = __SRC__, GOALS = __GOALS__;
 window.addEventListener("error", e => { const d = document.createElement("div"); d.style.cssText = "position:fixed;top:0;left:0;right:0;background:#7f1d1d;color:#fff;padding:10px;z-index:9999;font:13px monospace"; d.textContent = "页面脚本运行时错误: " + e.message; document.body.appendChild(d); });
 document.getElementById("stamp").textContent = "快照 " + STAMP.built + " · " + F.repo.split(/[\\/]/).pop();
 // ---- 顶栏只留规模与只读审计：威胁数字统一搬到健康摘要里，一件事只有一个表示 ----
@@ -584,6 +589,55 @@ if (HEALTH && (HEALTH.numbers || []).length) {
     showInfo(`<h3>${t.label || ""}：${t.title || ""}</h3><div class="row">${t.detail || ""}</div>${healthPrompt(t)}`);
   }));
 }
+// ---- 目标验收面板：判承诺，不判代码（与 findings 分开两段；合成分数=诱导刷分）----
+function renderGoals() {
+  const box = document.getElementById("goalsList"), sum = document.getElementById("goalsum");
+  if (!box) return;
+  const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g,
+    c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+  const IT = (GOALS && GOALS.items) || [];
+  if (!IT.length) {
+    box.innerHTML = `<div class="row dim2">未提供验收单（--goals）→ 这一格判不了，不是通过。</div>`;
+    if (sum) sum.textContent = "没有验收单";
+    return;
+  }
+  const T = GOALS.totals || {};
+  if (sum) sum.textContent = `通过 ${T.pass || 0} / 失败 ${T.fail || 0} / 判不了 ${T.unmeasured || 0}`;
+  const col = s => s === "pass" ? "var(--green)" : s === "fail" ? "#ef4444" : "#d8a834";
+  const lab = s => s === "pass" ? "通过" : s === "fail" ? "失败" : "判不了";
+  const rows = IT.map(it => {
+    const iss = (it.issues || []).map(x => x.detail).filter(Boolean);
+    const why = iss.length ? iss.slice(0, 2).join("；") : "";
+    const blk = it.blocker ? `（等外部输入：${it.blocker}）` : "";
+    return `<div class="row" data-goal="${esc(it.id)}" title="${esc(iss.join(" · "))}"
+              style="border-left:3px solid ${col(it.state)};padding-left:7px;margin:6px 0">
+        <div><span style="color:${col(it.state)};font-weight:600">${lab(it.state)}</span>
+        <span class="dim2">${esc(it.id)}</span> ${esc(it.goal)}</div>
+        ${why || blk ? `<div class="dim2" style="font-size:11px;margin-top:2px">${esc(why)}${esc(blk)}</div>` : ""}
+      </div>`;
+  }).join("");
+  let dif = "";
+  const D = GOALS.diff;
+  if (D && D.counts) {
+    const names = {worsened: "恶化", unverifiable: "失去结论", still_bad: "仍然失败",
+                   fixed: "修复", still_unmeasured: "仍然判不了", stable_pass: "一直通过"};
+    const parts = Object.keys(D.counts).filter(k => D.counts[k]).map(k => `${names[k] || k} ${D.counts[k]}`);
+    const ch = D.goal_changes || {};
+    const chg = (ch.added || []).length || (ch.removed || []).length
+      ? `；目标变更 +${(ch.added || []).length}/-${(ch.removed || []).length}（改承诺不算进展）` : "";
+    dif = `<div class="row dim2" style="font-size:11px;margin-top:6px">对账：${parts.join(" / ") || "没有变化"}`
+        + `${D.same_commit ? "（同一棵树重扫）" : ""}${esc(chg)}</div>`;
+  }
+  box.innerHTML = rows + dif;
+}
+renderGoals();
+
+// 交互自检钩子（无头截图用）：#selftest-goals 高亮第一条验收单
+if (location.hash === "#selftest-goals") setTimeout(() => {
+  const first = document.querySelector('#goalsList [data-goal]');
+  if (first) { first.scrollIntoView({block: "center"}); first.style.outline = "1px solid var(--cyan)"; }
+}, 120);
+
 // 交互自检钩子（无头截图用）：#selftest-health 自动点摘要里第一个能落到图上的点
 if (location.hash === "#selftest-health") setTimeout(() => {
   const els = [...document.querySelectorAll("#health .hpoint[data-i]")];

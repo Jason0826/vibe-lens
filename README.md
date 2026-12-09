@@ -65,6 +65,8 @@ python src/vibe_lens.py --repo <路径> --goals goals/<仓库名>.json --goals-r
 python src/vibe_lens.py --repo <路径> --goals goals/<仓库名>.json --goals-diff out/<仓库名>/goals.json
 #   两次对账：恶化 / 失去结论 / 修复 / 仍然失败 / 仍然判不了 / 一直通过 + 目标变更（新增/移除单列）
 #   "有结论→没结论"算退化（证据过期最容易冒充"没事"）；口径不同/不同仓的两份产物直接拒比
+#   沙盘右侧第一栏「▍目标验收」就是这份结论：三态计数 + 逐条原因 + 对账一行；
+#   没验收单时明说「判不了，不是通过」，不给总分/达成率
 
 # 修复单（看见 → 治好）：扫描完会在 out/<仓库名>/ 落两份处方，不进 findings 的判定
 #   tickets.json（给 agent）/ tickets.md（给人）：一张单五段 = id / kind / where / why / done

@@ -21,7 +21,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # 版本号只在这一处声明：CHANGELOG.md 顶部必须与它一致（self_check 会对账，
 # 防"代码一处、文档一处"的漂移，规则 6/27）。发版时改这里 + CHANGELOG + 打 tag。
-VERSION = "0.6.16"
+VERSION = "0.6.17"
 
 DIRECTIVE_RE = re.compile(r"^\s*(?:import|export|part)\s+['\"]([^'\"]+)['\"]", re.M)
 NAME_RE = re.compile(r"^name:\s*([^\s#]+)", re.M)
@@ -2753,7 +2753,7 @@ def git_head(repo: Path):
 def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rules_path: Path = None,
          diff_path: Path = None, history_window: int = 200,
          semgrep_config: Path = None, eyes_net: bool = False, token_ignore_path: Path = None,
-         coverage_path: Path = None):
+         coverage_path: Path = None, goals=None):
     repo = repo.resolve()
     out_dir = Path(out_dir).resolve()
     labels_path = Path(labels_path).resolve() if labels_path else default_labels_path(repo)
@@ -3089,10 +3089,12 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
         "__FINDINGS__": json.dumps(findings, ensure_ascii=False),
         # 源码是任意文本，必须转义 </ 免得提前闭合 <script>
         "__SRC__": json.dumps(search, ensure_ascii=False).replace("</", "<\\/"),
+        # 目标验收：没有就注空对象，页面自己说"没有验收单 → 判不了"（降级不静默）
+        "__GOALS__": json.dumps(goals, ensure_ascii=False).replace("</", "<\\/") if goals else "{}",
         "__TITLE__": f"{repo.name} 代码沙盘",
         "__STAMP__": stamp,
     }
-    html = re.sub(r"__DATA__|__FINDINGS__|__SRC__|__TITLE__|__STAMP__",
+    html = re.sub(r"__DATA__|__FINDINGS__|__SRC__|__GOALS__|__TITLE__|__STAMP__",
                   lambda m: table[m.group(0)], tpl)
     (out_dir / f"{repo.name}-map.html").write_text(html, encoding="utf-8")
     # 语法门结果必须**落盘**：只活在内存里，报告和下一个 agent 就看不到"这次到底跑没跑门"（原则 47）。
@@ -3825,6 +3827,23 @@ def main():
             except ValueError as e:
                 sys.exit(str(e))
         print(f"规则已写入 {rules_path}（{len(data['deny'])} 条红线 / {len(data['acks'])} 条认领）")
+    # 目标验收先算：面板要把同一份判定画进页面（页面只渲染，不另算一遍；规则 39）
+    gres = None
+    if args.goals or goals_path.is_file():
+        try:
+            gdoc = load_goals(goals_path, repo_name=repo.name)
+            gres = evaluate_goals(gdoc, repo, run_commands=args.goals_run)
+            if args.goals_diff:
+                prev_path = Path(args.goals_diff)
+                if not prev_path.is_file():
+                    raise ValueError(f"用来对账的旧产物不存在: {prev_path}")
+                try:
+                    prev_doc = json.loads(prev_path.read_text(encoding="utf-8"))
+                except (json.JSONDecodeError, UnicodeDecodeError) as e:
+                    raise ValueError(f"旧产物不是合法 JSON（{prev_path}）：{e}")
+                gres["diff"] = diff_goals(prev_doc, gres)
+        except ValueError as e:
+            sys.exit(str(e))
     try:
         f = scan(repo, out_dir, analyze=not args.no_analyze, labels_path=labels_path,
                  rules_path=rules_path, diff_path=Path(args.diff) if args.diff else None,
@@ -3832,7 +3851,8 @@ def main():
                  semgrep_config=Path(args.semgrep_config) if args.semgrep_config else None,
                  eyes_net=args.eyes_net,
                  token_ignore_path=Path(args.token_ignore) if args.token_ignore else None,
-                 coverage_path=Path(args.coverage) if args.coverage else None)
+                 coverage_path=Path(args.coverage) if args.coverage else None,
+                 goals=gres)
     except ValueError as e:
         # 坏规则文件 / 坏 JSON / 规则库属于别的仓 / 旧产物口径不符：都给一句人话，不甩 traceback
         sys.exit(str(e))
@@ -3953,22 +3973,8 @@ def main():
               + (f"；另有 {_hot['dropped']} 处未列" if _hot.get("dropped") else ""))
     print(f"输出 -> {out_dir}")
     # 目标验收：和上面的体检**分开两段**——体检判"代码"（本工具自己算），验收判"承诺"（只判证据）。
-    # 两段不合成一个分数（统一分数只会诱导刷分，规则 49/50）。
-    if args.goals or goals_path.is_file():
-        try:
-            gdoc = load_goals(goals_path, repo_name=repo.name)
-            gres = evaluate_goals(gdoc, repo, run_commands=args.goals_run)
-            if args.goals_diff:
-                prev_path = Path(args.goals_diff)
-                if not prev_path.is_file():
-                    raise ValueError(f"用来对账的旧产物不存在: {prev_path}")
-                try:
-                    prev_doc = json.loads(prev_path.read_text(encoding="utf-8"))
-                except (json.JSONDecodeError, UnicodeDecodeError) as e:
-                    raise ValueError(f"旧产物不是合法 JSON（{prev_path}）：{e}")
-                gres["diff"] = diff_goals(prev_doc, gres)
-        except ValueError as e:
-            sys.exit(str(e))
+    # 两段不合成一个分数（统一分数只会诱导刷分，规则 49/50）。判定在 scan 之前就算好了，这里只落盘与打印。
+    if gres is not None:
         (out_dir / "goals.json").write_text(json.dumps(gres, ensure_ascii=False, indent=1), encoding="utf-8")
         print_goals(gres, goals_path)
         if "diff" in gres:

@@ -2122,6 +2122,36 @@ check("模板里有矩阵视图与板块钻取（视图层，不改判据）",
 check("矩阵/钻取有无头验收入口（#matrix / #drill）——否则截图验不了交互",
       '"#matrix"' in _tpl and '"#drill"' in _tpl, "hooks missing")
 
+# ---- 目标验收面板：判「承诺」那一半，和体检分两段摆在页面上（不合成一个分）----
+_no_goals_page = (_fixture_out / "fixture-map.html").read_text(encoding="utf-8")
+check("没给验收单时页面明说「未提供验收单 → 判不了」，不是静默隐藏",
+      "未提供验收单" in _no_goals_page and "GOALS = {}" in _no_goals_page)
+check("目标面板有无头验收入口（#selftest-goals）——否则截图验不了交互",
+      '"#selftest-goals"' in _tpl, "hook missing")
+_goals_demo = {
+    "schema_version": 1,
+    "snapshot": {"commit": "abc123", "evaluated_at": "2026-12-09T12:00:00"},
+    "totals": {"pass": 1, "fail": 1, "unmeasured": 1},
+    "items": [
+        {"id": "G1", "goal": "可播 ≥175/193", "kind": "artifact", "state": "pass",
+         "issues": [], "read": {"value": 180}, "blocker": None},
+        {"id": "G2", "goal": "换源救得回", "kind": "artifact", "state": "fail",
+         "issues": [{"kind": "value_below", "detail": "可播 104 < 175"}], "read": None, "blocker": None},
+        {"id": "G3", "goal": "能过日子", "kind": "manual", "state": "unmeasured",
+         "issues": [{"kind": "needs_human", "detail": "搜索多久出结果？"}], "read": None, "blocker": None},
+    ],
+}
+_goals_out = Path(tempfile.mkdtemp()) / "fixture"
+vibe_lens.scan(FIXTURE, _goals_out, analyze=False, labels_path=_dtmp() / "gpl.json",
+               rules_path=_dtmp() / "gpr.json", goals=_goals_demo)
+_goals_page = (_goals_out / "fixture-map.html").read_text(encoding="utf-8")
+check("验收单注进页面：id / 目标 / 判不了的原因都在（人是看图判断的）",
+      "G1" in _goals_page and "可播 ≥175/193" in _goals_page and "可播 104 < 175" in _goals_page,
+      "goals data missing")
+check("页面上有目标验收面板与渲染函数（与体检分开两段，不合成达成率）",
+      'id="goals"' in _goals_page and "function renderGoals" in _goals_page
+      and "达成率" not in _goals_page, "panel missing")
+
 print("=" * 40)
 if failures:
     print(f"SELF-CHECK FAIL：{len(failures)} 项不过 -> {failures}")
