@@ -354,7 +354,7 @@ koi 另一个会话在这期间改的，不是本工具的口径变化）。协�
 - 认领/红线的理由写在 `rules/koi.json`，署名用 `koi-lead（经 koi 开发 agent 判定，小灵代写）`
 - **改 koi 代码前先看它能不能编译**（另一边会话常在改，`gates` pre-commit 会拦住）
 
-<!-- BEGIN: tools (generated) sha256=db0a2b3343aec9e4b51815f7c3695444a57e87ead054cae23dd200c36ddebd03 -->
+<!-- BEGIN: tools (generated) sha256=3ddfcd3273e3d7a4638f44a125d8f35ac61bb3b89c4067bf8f439418c8fdf5ec -->
 ## 工具清单（自动生成）
 
 > 由 `tool/generate-tool-index.mjs` 生成，**别手改**。新增 / 修改 / 移动工具后，在工作区根 `E:\git-workspace\repos` 跑：
@@ -362,10 +362,12 @@ koi 另一个会话在这期间改的，不是本工具的口径变化）。协�
 > 契约：工具脚本头部必须有 `@tool name` / `@tool desc` / `@tool when`（可选 `@tool cmd` / `@tool kind`），见 `tool/CONTRACT.md`。
 > 临时脚本放工作区根 `_tmp_tool/`（以 `_` 开头的目录不进清单），用完即删。
 
-### 本项目工具（2）
+### 本项目工具（4）
 
 | 类别 | 工具 | 描述 | 何时用 | 命令 |
 |---|---|---|---|---|
+| 门禁 | `scripts/check-principles-sync.mjs` | 消费者侧对账：调 principles 仓的 sync-principles.mjs --check 本仓（块完好 / 没过期 / 块外无手写规则） | 提交前或 CI 里；确认 AGENTS 核心块与 docs/principles-full.md 没落后于 canonical | `node scripts/check-principles-sync.mjs` |
+| 门禁 | `scripts/principles.mjs` | 把现行 47 条工程原则落成可跑的门：init / check / mutate / map / status | 新项目开工（init）；提交前（check）；改检查后证明有牙（mutate）；想知道某条规则靠什么执行（map） | `node scripts/principles.mjs check` |
 | 验收 | `eval/precision.py` | 按人工标注算每条发现的精确率（真 / 假 / 判不了） | 想知道"报出来的有几条是真的"，或复核标注集是否还跟得上扫描结果 | `python eval/precision.py --repo koi` |
 | 构建 | `src/faces/build_faces.py` | 用同一份体检数据渲染三张候选脸，产物过语法门后落到 out/ | 想对比三种版式，或候选脸要出厂换防时 | `python src/faces/build_faces.py [--data ...] [--out ...]` |
 

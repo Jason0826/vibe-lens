@@ -1,7 +1,7 @@
 # AGENTS.md — vibe-lens
 
 - quick-test: `python test/self_check.py`
-- merge-gate: `python -m compileall src test` + quick-test + `python test/mutate_check.py` + `python test/goals_check.py` + `python eval/precision.py --repo koi`
+- merge-gate: `python -m compileall src test` + quick-test + `python test/mutate_check.py` + `python test/goals_check.py` + `python eval/precision.py --repo koi` + `node scripts/principles.mjs check`
 - high-risk: `src/vibe_lens.py` · `testdata/fixture/` · `src/template.html`
 
 <!-- BEGIN: principles-core (generated) sha256=3e1df725676990270a7693dd540d69eed77fbb4284b6778d3d1b9bc21615991e -->

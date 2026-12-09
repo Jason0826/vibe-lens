@@ -34,6 +34,9 @@ jobs:
       - name: steering（生成块/链接/工作单/体量）
         run: python test/steering_check.py
 
+      - name: principles（编码/生成块/链接/文档版本/工作单/规则覆盖/数字）
+        run: node scripts/principles.mjs check
+
       - name: 自检（全部断言）
         run: python test/self_check.py
 
