@@ -141,6 +141,12 @@ def check_state():
     hs = headings(text)
     for want in ("新会话怎么开工", "下一件"):
         check(f"docs/state.md 有「{want}」", any(h.startswith(want) for h in hs))
+    # 规则 27 的机器面：现状文档的"最后核对"必须与代码里的 VERSION 同步。
+    # 以前这一段只在文字里，实测出现过"状态头 0.6.16、判据段还写 0.6.11"的漂移。
+    version = re.search(r'^VERSION = "([^"]+)"', (ROOT / "src" / "vibe_lens.py").read_text(encoding="utf-8"), re.M)
+    head_line = next((ln for ln in text.splitlines()[:10] if "最后核对" in ln), "")
+    check("docs/state.md 的「最后核对」与 VERSION 同一个版本",
+          bool(version) and f"v{version.group(1)}" in head_line)
 
 
 def section(text, title):
