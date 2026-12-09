@@ -56,6 +56,16 @@ python src/vibe_lens.py --repo <路径> --token-ignore labels/token-clone-ignore
 python src/vibe_lens.py --repo <路径> --coverage coverage/lcov.info
 #   churn（时间线与热点）：扫描完终端多一行「热点 N 处」，数据在 findings.hotspots / timeline
 
+# 目标验收（判"承诺"，不判代码）：默认只判证据，一条命令都不跑
+python src/vibe_lens.py --repo <路径> --goals goals/<仓库名>.json
+#   三态：PASS / FAIL / 判不了；证据早于 HEAD 提交、分母变了、取不到指标 → 一律判不了（不是通过）
+python src/vibe_lens.py --repo <路径> --goals goals/<仓库名>.json --goals-run
+#   --goals-run 才执行 command 类判据（默认关：本工具不替你跑命令/不联网）
+#   验收单住本工具家 goals/<仓库名>.json，不写目标仓；带 repo 字段，对不上直接拒
+python src/vibe_lens.py --repo <路径> --goals goals/<仓库名>.json --goals-diff out/<仓库名>/goals.json
+#   两次对账：恶化 / 失去结论 / 修复 / 仍然失败 / 仍然判不了 / 一直通过 + 目标变更（新增/移除单列）
+#   "有结论→没结论"算退化（证据过期最容易冒充"没事"）；口径不同/不同仓的两份产物直接拒比
+
 # 修复单（看见 → 治好）：扫描完会在 out/<仓库名>/ 落两份处方，不进 findings 的判定
 #   tickets.json（给 agent）/ tickets.md（给人）：一张单五段 = id / kind / where / why / done
 python src/vibe_lens.py --repo <路径> --no-analyze && cat out/<仓库名>/tickets.md
@@ -78,6 +88,7 @@ python src/vibe_lens.py --mcp
 | `findings.json` | 全部数字与明细（孤儿/传递死码/克隆簇/analyzer 警告/板块汇总 modules（含 label/label_by/label_at）/结构异常 structure 环/只读审计 scan_stats（含包外文件计数）/标注覆盖 labels（labeled·total·unlabeled·orphan_labels）/健康摘要 health/语言 languages），供机器与后续轮次比对 |
 | `graph.json` | 图的原始数据（节点/边；节点带板块归属 module 字段），给未来的时间线与运行时透视用 |
 | `cytoscape.min.js` | 图库，**跟着产物目录走**（页面里是 `src="cytoscape.min.js"`，不用 `../../vendor` 相对路径）——`--out` 指到任意目录，页面照样能打开（2026-12-07 修：以前换个 out 目录页面就静默变空白图） |
+| `goals.json` | **目标验收**（`--goals` 才出）：三态计数 + 每条判据的 `issues[]`（证据缺失 / 坏 JSON / 取不到指标 / 证据早于 HEAD / 分母漂移 / 未执行命令 / 超时 / 需人工判）；`--goals-diff` 时另有 `diff`（六个桶 + 目标变更）。它与 `findings.json` **不合成任何分数**——一个量代码，一个量承诺 |
 
 反查（`--trace`）**不产出文件**：它不扫描、不算克隆、不跑 analyze，只读 import 图并把答案打到屏幕上（`--trace-json` 打到 stdout）。所以它随时能问，不污染 `out/`。
 

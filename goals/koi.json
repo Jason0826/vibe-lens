@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "repo": "koi",
+  "frozen_at": "2026-12-09（补记版：按 docs/koi-brief.md v1.3 的 §1 成功定义与 §3 可证伪声明倒推，不是真预注册）",
+  "source": "koi/docs/koi-brief.md §1 + §3 (S1–S6) + §6 M0–M5",
+  "goals": [
+    {
+      "id": "S1a",
+      "goal": "全量站点可播 ≥175/193（moyu≥100、aowu≥75）",
+      "kind": "artifact",
+      "evidence": "docs/evidence/m3/s1-acceptance.json",
+      "metric": {
+        "path": "$.playable",
+        "op": ">=",
+        "value": 175,
+        "denominator": 193,
+        "denominator_path": "$.totalSites"
+      },
+      "blocker": "external:netdisk-cookie"
+    },
+    {
+      "id": "S1b",
+      "goal": "我方死因 = 0（站自己死不算，但必须被正确分类）",
+      "kind": "artifact",
+      "evidence": "docs/evidence/m3/s1-acceptance.json",
+      "metric": {
+        "path": "$.ourDeaths",
+        "op": "<=",
+        "value": 0
+      },
+      "blocker": "external:netdisk-cookie"
+    },
+    {
+      "id": "S2",
+      "goal": "契约是唯一定义（第二份手写路由/类型 = 红）",
+      "kind": "command",
+      "cmd": "node gates/run-gates.mjs"
+    },
+    {
+      "id": "S5",
+      "goal": "文档不落后于代码（feature-map 盖住全部端点）",
+      "kind": "command",
+      "cmd": "node gates/run-gates.mjs"
+    },
+    {
+      "id": "S6b",
+      "goal": "4K 播放内存平稳（后半程增长 ≤50MB）",
+      "kind": "artifact",
+      "evidence": "docs/evidence/m2/memory-4k.json",
+      "metric": {
+        "path": "$.probeResult.rssSecondHalfGrowthMb",
+        "op": "<=",
+        "value": 50
+      }
+    },
+    {
+      "id": "M5",
+      "goal": "交付物能过日子（用户实测三数 + 一句主观「行了」）",
+      "kind": "manual",
+      "question": "干净机器装好后：搜索多久出结果、点片多久进画面、哪里还干等？"
+    }
+  ]
+}

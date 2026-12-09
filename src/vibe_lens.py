@@ -12,7 +12,7 @@ vibe-lens — vibe coder 的代码体检仪：死代码候选 + 克隆簇 + 全�
 
 v0.1 支持 Dart/Flutter 包（pubspec.yaml + lib/）；Java/TS 在路上（ROADMAP）。
 """
-import argparse, contextlib, fnmatch, hashlib, io, itertools, json, os, re, shutil, subprocess, sys, datetime, tempfile
+import argparse, contextlib, fnmatch, hashlib, io, itertools, json, os, re, shlex, shutil, subprocess, sys, datetime, tempfile
 from pathlib import Path
 from collections import defaultdict, deque
 
@@ -21,7 +21,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # 版本号只在这一处声明：CHANGELOG.md 顶部必须与它一致（self_check 会对账，
 # 防"代码一处、文档一处"的漂移，规则 6/27）。发版时改这里 + CHANGELOG + 打 tag。
-VERSION = "0.6.15"
+VERSION = "0.6.16"
 
 DIRECTIVE_RE = re.compile(r"^\s*(?:import|export|part)\s+['\"]([^'\"]+)['\"]", re.M)
 NAME_RE = re.compile(r"^name:\s*([^\s#]+)", re.M)
@@ -855,7 +855,7 @@ def fingerprint(repo: Path):
 VIBE_HOME = Path(__file__).resolve().parent.parent   # vibe-lens 自己的仓根（"我家"）
 
 
-def guard_paths(repo, out_dir=None, labels_path=None, rules_path=None):
+def guard_paths(repo, out_dir=None, labels_path=None, rules_path=None, goals_path=None):
     """产物/标注/规则三类写入面都不许落在被测仓内部（边界 6）。
     唯一判定点：scan() 与 main() 写盘之前都先过这一关——**先校验再写**，
     否则 `--set-rule --rules <仓内路径>` 会先把文件写进目标仓，再抛错（评审判定：破坏了零写入承诺）。
@@ -865,7 +865,8 @@ def guard_paths(repo, out_dir=None, labels_path=None, rules_path=None):
     repo = Path(repo).resolve()
     if repo == VIBE_HOME:
         return
-    for what, p in (("产物目录", out_dir), ("标注库", labels_path), ("规则库", rules_path)):
+    for what, p in (("产物目录", out_dir), ("标注库", labels_path), ("规则库", rules_path),
+                    ("验收单", goals_path)):
         if p is None:
             continue
         p = Path(p).resolve()
@@ -3396,6 +3397,339 @@ def mcp_serve():
                        "error": {"code": -32603, "message": f"服务器内部错误：{type(e).__name__}: {e}"}})
 
 
+# ===== 目标验收（goals）：判"承诺"，不判"代码" =====
+# 和 findings 是两把不同的尺子：findings 回答"代码烂没烂"（本工具自己算），
+# goals 回答"当初说的事做到没有"（本工具不算，只判别人交上来的证据）。
+# 三条硬边界：① 不调用模型（判定必须可复算）；② 默认不执行命令（--goals-run 才跑）；
+# ③ 证据不新鲜就不判——旧代码上取的数字不能当这一代的结论。
+GOALS_SCHEMA_VERSION = 1
+GOAL_STATES = ("pass", "fail", "unmeasured")
+GOAL_COMMAND_TIMEOUT = 600          # 秒：命令类判据的默认上限（超时 = 判不了，不是失败）
+GOALS_DIR = Path(__file__).resolve().parent.parent / "goals"   # 验收单是知识文件，住 vibe-lens 自己家
+GOAL_OPS = {
+    ">=": lambda a, b: a >= b,
+    "<=": lambda a, b: a <= b,
+    ">": lambda a, b: a > b,
+    "<": lambda a, b: a < b,
+    "==": lambda a, b: a == b,
+    "!=": lambda a, b: a != b,
+}
+
+
+def default_goals_path(repo: Path) -> Path:
+    return GOALS_DIR / f"{repo.name}.json"
+
+
+def _json_path_get(obj, path: str):
+    """取 `$.a.b[2].c` 这种路径。形状不对/取不到都算"判不了"，不猜默认值（规则 7）。"""
+    if not isinstance(path, str) or not path.startswith("$."):
+        raise ValueError(f"指标路径要写成 $.a.b 的形式，收到：{path!r}")
+    cur = obj
+    for part in path[2:].split("."):
+        name, _, idx = part.partition("[")
+        if name:
+            if not isinstance(cur, dict) or name not in cur:
+                return None
+            cur = cur[name]
+        if idx:
+            if not idx.endswith("]"):
+                raise ValueError(f"指标路径的序号要写成 [n]：{part!r}")
+            try:
+                i = int(idx[:-1])
+            except ValueError:
+                raise ValueError(f"指标路径的序号不是整数：{part!r}")
+            if not isinstance(cur, list) or not (-len(cur) <= i < len(cur)):
+                return None
+            cur = cur[i]
+    return cur
+
+
+def load_goals(path: Path, repo_name: str = None):
+    """读验收单。形状不对 / 属于别的仓，都直接抛——拷来的验收单不许静默套过来。"""
+    path = Path(path)
+    if not path.is_file():
+        raise ValueError(f"验收单不存在: {path}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        raise ValueError(f"验收单不是合法 JSON（{path}）：{e}")
+    if data.get("schema_version") != GOALS_SCHEMA_VERSION:
+        raise ValueError(f"验收单口径不认识（schema_version={data.get('schema_version')!r}，"
+                         f"本工具认 {GOALS_SCHEMA_VERSION}）：{path}")
+    if repo_name and data.get("repo") not in (None, repo_name):
+        raise ValueError(f"验收单属于另一个仓（{data.get('repo')!r} ≠ {repo_name!r}）：{path}")
+    goals = data.get("goals")
+    if not isinstance(goals, list) or not goals:
+        raise ValueError(f"验收单里没有 goals：{path}")
+    seen = set()
+    for i, g in enumerate(goals):
+        where = f"第 {i + 1} 条"
+        if not isinstance(g, dict):
+            raise ValueError(f"{where}不是对象：{g!r}")
+        gid = g.get("id")
+        if not gid or not isinstance(gid, str):
+            raise ValueError(f"{where}缺 id")
+        if gid in seen:
+            raise ValueError(f"验收单里 id 重复：{gid}（一条判断一个 id）")
+        seen.add(gid)
+        if not g.get("goal"):
+            raise ValueError(f"{where}（{gid}）缺 goal 一句话")
+        kind = g.get("kind")
+        if kind not in ("artifact", "command", "manual"):
+            raise ValueError(f"{where}（{gid}）kind 只能是 artifact / command / manual，收到：{kind!r}")
+        if kind == "manual" and not g.get("question"):
+            raise ValueError(f"{gid} 是 manual 类，必须给 question（要人回答什么）")
+        if kind == "artifact":
+            if not g.get("evidence"):
+                raise ValueError(f"{gid} 是 artifact 类，必须给 evidence（证据文件，仓内相对路径）")
+            m = g.get("metric")
+            if not isinstance(m, dict):
+                raise ValueError(f"{gid} 是 artifact 类，必须给 metric")
+            if m.get("op") not in GOAL_OPS:
+                raise ValueError(f"{gid} 的比较符不认识：{m.get('op')!r}（认 {', '.join(GOAL_OPS)}）")
+            if not isinstance(m.get("value"), (int, float)):
+                raise ValueError(f"{gid} 的 metric.value 必须是数字")
+            if "denominator" in m and not (isinstance(m["denominator"], int) and m["denominator"] > 0):
+                raise ValueError(f"{gid} 的 denominator 必须是正整数")
+        elif kind == "command":
+            if not g.get("cmd"):
+                raise ValueError(f"{gid} 是 command 类，必须给 cmd（登记过的命令，不跑任意 shell）")
+    return data
+
+
+def _goal_head_commit(repo: Path):
+    """目标仓 HEAD 的 (sha, 提交时间)；不是 git 仓就返回 (None, None)——判不了就如实说。"""
+    try:
+        sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "--short", "HEAD"],
+                             capture_output=True, text=True, timeout=15, encoding="utf-8",
+                             errors="replace")
+        if sha.returncode != 0:
+            return None, None
+        ts = subprocess.run(["git", "-C", str(repo), "log", "-1", "--format=%ct"],
+                            capture_output=True, text=True, timeout=15, encoding="utf-8",
+                            errors="replace")
+        if ts.returncode != 0 or not ts.stdout.strip().isdigit():
+            return sha.stdout.strip(), None
+        return sha.stdout.strip(), datetime.datetime.fromtimestamp(int(ts.stdout.strip()))
+    except (OSError, subprocess.SubprocessError):
+        return None, None
+
+
+def _goal_eval_artifact(g, repo: Path, head_time):
+    """artifact 类：只读一份已有的证据，不跑任何东西。"""
+    issues = []
+    ev_rel = g["evidence"]
+    ev = (repo / ev_rel).resolve()
+    if not ev.is_relative_to(repo.resolve()):
+        issues.append({"kind": "evidence_outside_repo", "detail": f"证据不在仓内: {ev_rel}"})
+        return "unmeasured", issues, None
+    if not ev.is_file():
+        issues.append({"kind": "missing_evidence", "detail": f"证据不存在: {ev_rel}"})
+        return "unmeasured", issues, None
+    try:
+        doc = json.loads(ev.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        issues.append({"kind": "bad_evidence", "detail": f"证据不是合法 JSON: {type(e).__name__}"})
+        return "unmeasured", issues, None
+    ev_at = datetime.datetime.fromtimestamp(ev.stat().st_mtime)
+    read = {"evidence_at": ev_at.isoformat(timespec="seconds")}
+    if head_time and ev_at < head_time:
+        issues.append({"kind": "stale_evidence",
+                       "detail": f"证据早于 HEAD 提交：{ev_at:%Y-%m-%d %H:%M} < {head_time:%Y-%m-%d %H:%M}"})
+    m = g["metric"]
+    got = _json_path_get(doc, m["path"])
+    read["value"] = got
+    read["path"] = m["path"]
+    if got is None:
+        issues.append({"kind": "metric_missing", "detail": f"证据里取不到 {m['path']}"})
+        return "unmeasured", issues, read
+    if not isinstance(got, (int, float)):
+        issues.append({"kind": "metric_not_number", "detail": f"{m['path']} 不是数字：{got!r}"})
+        return "unmeasured", issues, read
+    if "denominator" in m:
+        read["denominator_declared"] = m["denominator"]
+        if m.get("denominator_path"):
+            got_den = _json_path_get(doc, m["denominator_path"])
+            read["denominator_evidence"] = got_den
+            if got_den is not None and got_den != m["denominator"]:
+                issues.append({"kind": "denominator_drift",
+                               "detail": f"分母变了：声明 {m['denominator']}，证据 {got_den}——两个口径不许硬比"})
+    if any(i["kind"] in ("stale_evidence", "denominator_drift") for i in issues):
+        # 数字也许对，但口径/时效对不上：这时候下"通过"或"失败"都是在骗人
+        return "unmeasured", issues, read
+    return ("pass" if GOAL_OPS[m["op"]](got, m["value"]) else "fail"), issues, read
+
+
+def _goal_run_command(cmd: str, repo: Path, timeout: int):
+    argv = shlex.split(cmd, posix=(os.name != "nt"))
+    try:
+        p = subprocess.run(argv, cwd=str(repo), capture_output=True, text=True, timeout=timeout,
+                           encoding="utf-8", errors="replace")
+        return p.returncode, (p.stdout or "") + (p.stderr or "")
+    except FileNotFoundError as e:
+        return None, f"命令不存在（{e}）"
+    except subprocess.TimeoutExpired:
+        return "timeout", f"超时 {timeout}s"
+
+
+def evaluate_goals(doc, repo: Path, run_commands: bool = False):
+    """按验收单逐条判三态。命令类默认不跑（--goals-run 才跑），跑了就按退出码判。"""
+    repo = Path(repo).resolve()
+    head_sha, head_time = _goal_head_commit(repo)
+    started = datetime.datetime.now()
+    cache = {}          # 同一条命令只跑一次（一个判断一个动作，规则 39）
+    commands_run = 0
+    items = []
+    for g in doc["goals"]:
+        kind = g["kind"]
+        issues, read = [], None
+        if kind == "manual":
+            # 人的判断也是判据的一种；机器只能如实说"这一格等你自己画钩"，不许替人画
+            state, issues = "unmeasured", [{"kind": "needs_human", "detail": g["question"]}]
+        elif kind == "artifact":
+            state, issues, read = _goal_eval_artifact(g, repo, head_time)
+        else:
+            cmd = g["cmd"]
+            if not run_commands:
+                state, issues = "unmeasured", [{"kind": "not_run",
+                                                "detail": f"未执行（要 --goals-run 才跑）：{cmd}"}]
+            else:
+                if cmd not in cache:
+                    timeout = g.get("timeout") or GOAL_COMMAND_TIMEOUT
+                    cache[cmd] = _goal_run_command(cmd, repo, timeout)
+                    commands_run += 1
+                code, tail = cache[cmd]
+                if code == "timeout":
+                    state, issues = "unmeasured", [{"kind": "timeout", "detail": tail}]
+                elif code is None:
+                    state, issues = "unmeasured", [{"kind": "missing_command", "detail": tail}]
+                elif code == 0:
+                    state = "pass"
+                else:
+                    state = "fail"
+                    issues = [{"kind": "nonzero_exit", "detail": f"退出码 {code}",
+                               "tail": tail.strip().splitlines()[-3:]}]
+                read = {"cmd": cmd, "exit": code}
+        item = {"id": g["id"], "goal": g["goal"], "kind": kind, "state": state,
+                "issues": issues, "read": read, "blocker": g.get("blocker")}
+        items.append(item)
+    totals = {s: sum(1 for i in items if i["state"] == s) for s in GOAL_STATES}
+    return {
+        "schema_version": GOALS_SCHEMA_VERSION,
+        "snapshot": {"commit": head_sha,
+                     "commit_time": head_time.isoformat(timespec="seconds") if head_time else None,
+                     "evaluated_at": started.isoformat(timespec="seconds")},
+        "run_commands": bool(run_commands),
+        "commands_run": commands_run,
+        "frozen_at": doc.get("frozen_at"),
+        "totals": totals,
+        "items": items,
+    }
+
+
+def print_goals(res, goals_path=None):
+    t = res["totals"]
+    print(f"验收单{'：' + str(goals_path) if goals_path else ''}"
+          f"（{len(res['items'])} 条；PASS {t['pass']} / FAIL {t['fail']} / 判不了 {t['unmeasured']}）")
+    for i in res["items"]:
+        mark = {"pass": "PASS", "fail": "FAIL", "unmeasured": "判不了"}[i["state"]]
+        extra = ""
+        if i["state"] != "pass" and i["issues"]:
+            extra = " — " + "；".join(x["detail"] for x in i["issues"][:2])
+        blocker = f"（等外因：{i['blocker']}）" if i.get("blocker") and i["state"] != "pass" else ""
+        print(f"  · [{mark}] {i['id']} {i['goal']}{extra}{blocker}")
+    if not res["run_commands"]:
+        print("  提示：命令类判据未执行（加 --goals-run 才跑）；证据类只判「新不新鲜、口径对不对」。")
+    return res
+
+
+GOAL_STATE_LABEL = {"pass": "通过", "fail": "失败", "unmeasured": "判不了"}
+# 两次对账的桶（顺序 = 讲人话的顺序：先坏消息，后好消息；规则 49 只防退化）
+GOAL_DIFF_ORDER = ("worsened", "unverifiable", "still_bad", "fixed", "still_unmeasured", "stable_pass")
+GOAL_BUCKET_LABEL = {"worsened": "恶化", "unverifiable": "失去结论", "still_bad": "仍然失败",
+                     "fixed": "修复", "still_unmeasured": "仍然判不了", "stable_pass": "一直通过"}
+# 状态迁移 → 桶：判断"这次算好还是坏"只在这张表里（定义单点）
+# 特别注意 ("pass","unmeasured")：从有结论变成没结论是**退化**，不是"没变化"——
+# 这正是"证据过期了但没人发现"最容易被当成好消息的地方。
+_GOAL_TRANSITIONS = {
+    ("pass", "pass"): "stable_pass",
+    ("pass", "fail"): "worsened",
+    ("pass", "unmeasured"): "unverifiable",
+    ("fail", "pass"): "fixed",
+    ("fail", "fail"): "still_bad",
+    ("fail", "unmeasured"): "unverifiable",
+    ("unmeasured", "pass"): "fixed",
+    ("unmeasured", "fail"): "worsened",
+    ("unmeasured", "unmeasured"): "still_unmeasured",
+}
+
+
+def diff_goals(prev, cur):
+    """两份 goals.json 按 id 对账：哪条变好、变坏、失去结论，以及目标本身变没变。
+    口径不同的产物直接拒比（两个不同尺子量出来的数不许硬比，规则 44）。"""
+    if not isinstance(prev, dict) or not isinstance(cur, dict):
+        raise ValueError("对账要两份 goals.json（旧的 + 新的）")
+    for what, doc in (("旧", prev), ("新", cur)):
+        if doc.get("schema_version") != GOALS_SCHEMA_VERSION:
+            raise ValueError(f"{what}产物的口径不认识（schema_version={doc.get('schema_version')!r}）；"
+                             f"本工具只比同口径的两份")
+    if prev.get("repo") != cur.get("repo"):
+        raise ValueError(f"两份产物不是同一个仓（{prev.get('repo')!r} ≠ {cur.get('repo')!r}），不许硬比")
+    prev_items = prev.get("items") or []
+    cur_items = cur.get("items") or []
+    prev_by = {i["id"]: i for i in prev_items}
+    cur_by = {i["id"]: i for i in cur_items}
+    if len(prev_by) != len(prev_items) or len(cur_by) != len(cur_items):
+        raise ValueError("产物里有重复的 id——一份验收单里一条判断只该有一个 id")
+    items = []
+    for gid, c in cur_by.items():
+        p = prev_by.get(gid)
+        if p is None:
+            continue
+        key = (p.get("state"), c.get("state"))
+        bucket = _GOAL_TRANSITIONS.get(key)
+        if bucket is None:
+            raise ValueError(f"{gid} 的状态不认识：{key!r}（只认 pass/fail/unmeasured）")
+        items.append({"id": gid, "goal": c.get("goal"), "from": key[0], "to": key[1], "bucket": bucket})
+    counts = {b: sum(1 for i in items if i["bucket"] == b) for b in GOAL_DIFF_ORDER}
+    added = [gid for gid in cur_by if gid not in prev_by]
+    removed = [gid for gid in prev_by if gid not in cur_by]
+    # 对账（规则 51）：每条 id 恰好进一个桶或一类目标变更，差一个就是丢样本
+    if len(items) + len(added) + len(removed) != len(set(prev_by) | set(cur_by)):
+        raise ValueError("对账不齐：条数对不上（丢样本或重复计数），这份对比不能用")
+    prev_commit = (prev.get("snapshot") or {}).get("commit")
+    cur_commit = (cur.get("snapshot") or {}).get("commit")
+    return {
+        "schema_version": GOALS_SCHEMA_VERSION,
+        "prev": {"commit": prev_commit, "evaluated_at": (prev.get("snapshot") or {}).get("evaluated_at")},
+        "cur": {"commit": cur_commit, "evaluated_at": (cur.get("snapshot") or {}).get("evaluated_at")},
+        "same_commit": bool(prev_commit) and prev_commit == cur_commit,
+        "counts": counts,
+        "items": items,
+        "goal_changes": {"added": added, "removed": removed},
+    }
+
+
+def print_goals_diff(dif):
+    c = dif["counts"]
+    head = " / ".join(f"{GOAL_BUCKET_LABEL[b]} {c[b]}" for b in GOAL_DIFF_ORDER if c[b])
+    print(f"目标对账：{head or '没有可比的变化'}" + ("（同一棵树重扫）" if dif["same_commit"] else ""))
+    for i in dif["items"]:
+        if i["bucket"] in ("stable_pass", "still_unmeasured", "still_bad"):
+            continue        # 没动静的只进计数，不逐条刷屏（取舍可见：计数就是全量）
+        print(f"  · {GOAL_BUCKET_LABEL[i['bucket']]} {i['id']}："
+              f"{GOAL_STATE_LABEL[i['from']]} → {GOAL_STATE_LABEL[i['to']]}")
+    ch = dif["goal_changes"]
+    if ch["added"] or ch["removed"]:
+        # 目标本身变了，不是项目变好——必须和人有关（验收单是承诺，改承诺要走人的修订）
+        print(f"  目标变更：新增 {len(ch['added'])} 条 / 移除 {len(ch['removed'])} 条"
+              f"——这是目标本身变了，不算进展")
+        for gid in ch["added"][:5]:
+            print(f"    + {gid}")
+        for gid in ch["removed"][:5]:
+            print(f"    - {gid}")
+
+
 def main():
     ap = argparse.ArgumentParser(description="vibe-lens 代码体检")
     # --version 放在 --repo 之前：argparse 遇到它就立刻打印并退出，所以单独问版本不用给 --repo
@@ -3413,6 +3747,12 @@ def main():
                     help="token 克隆的白名单（默认 labels/token-clone-ignore.json；每条要带理由与署名）")
     ap.add_argument("--coverage", default=None, metavar="PATH",
                     help="用户跑完测试给的 coverage（lcov 或 coverage.py XML）；本工具自己不跑测试")
+    ap.add_argument("--goals", default=None, metavar="PATH",
+                    help="目标验收单（默认 goals/<仓库名>.json）：判「当初说的事做到没有」，与 findings 分开")
+    ap.add_argument("--goals-run", action="store_true",
+                    help="允许执行验收单里的命令类判据（默认只判证据，不跑任何命令）")
+    ap.add_argument("--goals-diff", default=None, metavar="旧goals.json",
+                    help="和上一次的 goals.json 对账：哪条恶化/修复/失去结论，以及目标本身有没有变")
     ap.add_argument("--out", default=None, help="产物目录（默认 out/<仓库名>/）")
     ap.add_argument("--labels", default=None, help="标注库文件（默认 labels/<仓库名>.json）")
     ap.add_argument("--set-label", action="append", default=[], metavar="板块=职责",
@@ -3460,10 +3800,12 @@ def main():
         return
     labels_path = Path(args.labels) if args.labels else default_labels_path(repo.resolve())
     rules_path = Path(args.rules) if args.rules else default_rules_path(repo.resolve())
+    goals_path = Path(args.goals) if args.goals else default_goals_path(repo.resolve())
     out_dir = Path(args.out) if args.out else Path(__file__).resolve().parent.parent / "out" / repo.name
-    # 先校验再写：三类写入面都不许落在目标仓里（评审判定：先写后校验 = 281 字节真的写进了病人）
+    # 先校验再写：四类写入面都不许落在目标仓里（评审判定：先写后校验 = 281 字节真的写进了病人）
     try:
-        guard_paths(repo, out_dir=out_dir, labels_path=labels_path, rules_path=rules_path)
+        guard_paths(repo, out_dir=out_dir, labels_path=labels_path, rules_path=rules_path,
+                    goals_path=goals_path)
     except ValueError as e:
         sys.exit(str(e))
     if args.set_label:
@@ -3610,6 +3952,31 @@ def main():
               f"先看 {first['file']}（改过 {first['churn']} 次：{'、'.join(first['why'])}）"
               + (f"；另有 {_hot['dropped']} 处未列" if _hot.get("dropped") else ""))
     print(f"输出 -> {out_dir}")
+    # 目标验收：和上面的体检**分开两段**——体检判"代码"（本工具自己算），验收判"承诺"（只判证据）。
+    # 两段不合成一个分数（统一分数只会诱导刷分，规则 49/50）。
+    if args.goals or goals_path.is_file():
+        try:
+            gdoc = load_goals(goals_path, repo_name=repo.name)
+            gres = evaluate_goals(gdoc, repo, run_commands=args.goals_run)
+            if args.goals_diff:
+                prev_path = Path(args.goals_diff)
+                if not prev_path.is_file():
+                    raise ValueError(f"用来对账的旧产物不存在: {prev_path}")
+                try:
+                    prev_doc = json.loads(prev_path.read_text(encoding="utf-8"))
+                except (json.JSONDecodeError, UnicodeDecodeError) as e:
+                    raise ValueError(f"旧产物不是合法 JSON（{prev_path}）：{e}")
+                gres["diff"] = diff_goals(prev_doc, gres)
+        except ValueError as e:
+            sys.exit(str(e))
+        (out_dir / "goals.json").write_text(json.dumps(gres, ensure_ascii=False, indent=1), encoding="utf-8")
+        print_goals(gres, goals_path)
+        if "diff" in gres:
+            print_goals_diff(gres["diff"])
+    elif args.goals_run:
+        print("验收单：没有 goals 文件（默认 goals/<仓库名>.json），--goals-run 空转")
+    elif args.goals_run:
+        print("验收单：没有 goals 文件（默认 goals/<仓库名>.json），--goals-run 空转")
 
 if __name__ == "__main__":
     main()

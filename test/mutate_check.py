@@ -7,7 +7,7 @@
 测试，全绿不是证据。本检查把"测试敢不敢红"变成机器判定，三步：
 
   ① 绿基线     完好夹具上 self_check 必须绿（挡住"永远红"的坏测试）。
-  ② 变异必须红  夹具副本六处故意弄坏，每次 self_check 必须以断言失败收场
+  ② 变异必须红  夹具副本七处故意弄坏，每次 self_check 必须以断言失败收场
                （退出码 1 且有 SELF-CHECK FAIL；崩溃红不算——红要有红的原因）。
                哪个变异活下来，哪条检测就没牙，阻断。
   ③ 看守人哨兵  造一个"无牙版"self_check（失败不再收集），它对同一个坏夹具
@@ -103,6 +103,31 @@ MUTATIONS = [
     ("M7 摘生成物标记", m7_strip_generated_markers),
 ]
 
+# ---------- goals 的变异：弄坏"判承诺"的判据，看 goals_check 会不会红 ----------
+# 这一组不弄夹具，弄**判据本身**：把闸门写成 if False:，看对应断言是否当场红。
+# 每条的 old 必须在 src 里原样存在——判据结构一变，这里要跟着改（否则变异打空，等于没守）。
+
+GOALS_MUTATIONS = [
+    ("G1 关掉「过期/分母漂移→判不了」的闸门",
+     '    if any(i["kind"] in ("stale_evidence", "denominator_drift") for i in issues):',
+     '    if False:  # 【变异 G1】闸门被关掉'),
+    ("G2 不查证据新鲜度",
+     "    if head_time and ev_at < head_time:",
+     "    if False:  # 【变异 G2】不查新鲜度"),
+    ("G3 错仓的验收单也照收",
+     '    if repo_name and data.get("repo") not in (None, repo_name):',
+     "    if False:  # 【变异 G3】不查仓身份"),
+    ("G4 命令类默认就执行",
+     "            if not run_commands:",
+     "            if False:  # 【变异 G4】默认执行"),
+    ("G5 把「失去结论」当成没变化",
+     '    ("pass", "unmeasured"): "unverifiable",',
+     '    ("pass", "unmeasured"): "stable_pass",  # 【变异 G5】'),
+    ("G6 目标变更（新增/移除）被吞掉",
+     '        "goal_changes": {"added": added, "removed": removed},',
+     '        "goal_changes": {"added": [], "removed": removed},  # 【变异 G6】'),
+]
+
 # ---------- 跑法 ----------
 
 def run_self_check(fixture_dir: Path, script: Path, env_extra=None, timeout: int = 240):
@@ -120,6 +145,32 @@ def run_self_check(fixture_dir: Path, script: Path, env_extra=None, timeout: int
         # 挂起也要算"红得有名有姓"：它说明判据被改成了跑不完，不能让它崩掉看守人自己
         return 1, f"SELF-CHECK FAIL：self_check 超时挂起（>{timeout} 秒）——判据被改成了跑不完，这不是通过"
     return p.returncode, (p.stdout or "") + (p.stderr or "")
+
+def run_goals_check(src_path: Path, timeout: int = 120):
+    """用一份（可能被弄坏的）实现跑 goals_check；VL_SRC 由 goals_check 自己认。"""
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    env.pop("VL_SRC", None)
+    env["VL_SRC"] = str(src_path)
+    try:
+        p = subprocess.run([sys.executable, str(ROOT / "test" / "goals_check.py")],
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", env=env, timeout=timeout, cwd=str(ROOT))
+    except subprocess.TimeoutExpired:
+        return 1, f"GOALS-CHECK FAIL：超时挂起（>{timeout} 秒）——判据被改成了跑不完，这不是通过"
+    return p.returncode, (p.stdout or "") + (p.stderr or "")
+
+
+def prep_goals_mutant(tmp: Path, old: str, new: str) -> Path:
+    """把 src/vibe_lens.py 复制一份，做一处文本变异（判据结构变了这里要跟着改，否则变异打空）。"""
+    src = (ROOT / "src" / "vibe_lens.py").read_text(encoding="utf-8")
+    if old not in src:
+        raise RuntimeError(f"变异打空：src/vibe_lens.py 里找不到要改的那段（{old[:40]!r}…）——"
+                           f"判据结构变了，更新 test/mutate_check.py 的 GOALS_MUTATIONS")
+    mutant = tmp / "vibe_lens_mutant.py"
+    mutant.write_text(src.replace(old, new, 1), encoding="utf-8")
+    return mutant
+
 
 def prep_copy(mutate=None):
     """夹具副本 + 变异，全部发生在临时目录；返回 (tmp, 副本路径, 说明)。"""
@@ -213,6 +264,40 @@ def main() -> int:
             print("      → 崩溃红（无 SELF-CHECK FAIL），红的原因不对")
             print(indent(out))
 
+    # ②b goals 变异：弄坏"判承诺"那把尺子，goals_check 必须红
+    tmp_goals = Path(tempfile.mkdtemp(prefix="vibe_goals_teeth_"))
+    try:
+        code, out = run_goals_check(ROOT / "src" / "vibe_lens.py")
+        if code == 0:
+            print("PASS ①b goals 绿基线    完好的判据上 goals_check 是绿的")
+        else:
+            problems.append("goals 绿基线红：完好判据上 goals_check 失败——'永远红'的检查本身有病")
+            print(f"FAIL ①b goals 绿基线    退出码 {code}")
+            print(indent(out))
+        for name, old, new in GOALS_MUTATIONS:
+            try:
+                mutant = prep_goals_mutant(tmp_goals, old, new)
+            except RuntimeError as e:
+                problems.append(f"{name} 打空：{e}")
+                print(f"FAIL ②b {name}  变异打空")
+                continue
+            code, out = run_goals_check(mutant)
+            if code == 0:
+                problems.append(f"{name} 存活：判据被弄坏后 goals_check 仍绿——这条没牙")
+                print(f"FAIL ②b {name}")
+                print("      → 变异存活（还是绿的），该条断言抓不住判据被改坏这类事故")
+            elif "FAIL" in out:
+                fails = [l.strip() for l in out.splitlines() if l.strip().startswith("FAIL ")]
+                print(f"PASS ②b {name}")
+                for l in fails[:3]:
+                    print(f"      {l}")
+            else:
+                problems.append(f"{name} 红得不明不白：退出码 {code}，不是断言 FAIL 而是崩溃")
+                print(f"FAIL ②b {name}")
+                print(indent(out))
+    finally:
+        shutil.rmtree(tmp_goals, ignore_errors=True)
+
     # ③ 看守人哨兵：无牙版对同一个坏夹具必须存活（绿）
     tmp_home = tmp_bad = None
     try:
@@ -241,7 +326,9 @@ def main() -> int:
         for p in problems:
             print(f"  - {p}")
         return 1
-    print(f"MUTATE-CHECK PASS：{len(MUTATIONS)}/{len(MUTATIONS)} 变异全红且红得有名有姓，哨兵存活判定有效"
+    total = len(MUTATIONS) + len(GOALS_MUTATIONS)
+    print(f"MUTATE-CHECK PASS：{total}/{total} 变异全红且红得有名有姓"
+          f"（{len(MUTATIONS)} 个夹具变异 + {len(GOALS_MUTATIONS)} 个判据变异），哨兵存活判定有效"
           f"（{dt:.1f} 秒）——测试有牙")
     return 0
 
