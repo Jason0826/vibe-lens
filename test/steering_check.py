@@ -125,6 +125,17 @@ def check_work_items():
             )
 
 
+def check_design_docs():
+    """docs/design/README.md 说每篇设计固定五节；这里只查两节能机器判的（规则 37：写出通过线）。"""
+    docs = sorted(p for p in (ROOT / "docs" / "design").glob("*.md") if p.name != "README.md")
+    index = (ROOT / "docs" / "design" / "README.md").read_text(encoding="utf-8")
+    for doc in docs:
+        text = doc.read_text(encoding="utf-8")
+        hs = headings(text)
+        check(f"design/{doc.name} 有「不可逆决定」与「验收线」", all(any(h.startswith(x) for h in hs) for x in ("不可逆决定", "验收线")))
+        check(f"design/{doc.name} 出现在设计索引里", doc.name in index)
+
+
 def check_state():
     text = STATE.read_text(encoding="utf-8")
     hs = headings(text)
@@ -162,6 +173,7 @@ if __name__ == "__main__":
     check_state()
     check_principles_block()
     check_links()
+    check_design_docs()
     check_work_items()
     print(f"\n{'PASS' if not failures else 'FAIL'}  steering 检查：{len(failures)} 项失败")
     sys.exit(1 if failures else 0)

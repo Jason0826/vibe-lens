@@ -4,7 +4,7 @@
 
 ## 新会话怎么开工（先读这三段，其余按需）
 
-1. **先读 `AGENTS.md`**（steering file：Dev profile / 红先于绿 / 高风险文件 / 定义单点清单）
+1. **先跑 `python test/steering_check.py --brief`** —— 只打印本文件的两节交接；根指令只剩三行命令（见 `AGENTS.md`，2026-12-09 消融实验后）
 2. 再读本文件 §现在到哪了 + §下一件；细节不够再翻 `README.md`（产品方向，**§产品定义「这个项目到底要回答什么」是方向层的新定案**，§评测 是"准不准"的口径）与 `CHANGELOG.md`（版本账）
 3. 手上这条建议先做：**P1 多眼聚合的"装了就跑"**（见 §下一件 ②；①是标注逼出来的三处口径修正，也可以先做）
 
@@ -245,15 +245,16 @@ tag `v0.1.1`。
 ## 判据与命令
 
 ```powershell
-python src/vibe_lens.py --version      # vibe-lens 0.6.11（版本号只在代码里声明一次）
+python src/vibe_lens.py --version      # 版本号只在代码里声明一次
 python -m compileall -q src test       # 语法
-python test/self_check.py              # 231 项 / 13–20 秒（含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 假 tsc / 假眼线 / Python 夹具）
-python test/mutate_check.py            # 7 变异必须全红（活的判据看守，约 105–270 秒随负载）
+python test/steering_check.py           # 交接/链接/工作单/生成块/体量（--brief 只打印本文件两节）
+python test/self_check.py              # 全部断言（条数由测试自己数，不在这里抄）
+python test/mutate_check.py            # 变异必须全红（判据的牙齿；耗时随负载，别当承诺）
 python src/vibe_lens.py --repo .                          # 自审（产物进 out/vibe-lens/，标注/规则用自己的家）
 python src/vibe_lens.py --repo . --diff out\vibe-lens\findings.json   # 自审 + 改动体检（这次动了什么）
 python src/vibe_lens.py --mcp                         # 机器接口：MCP over stdio（health / trace / diff 三个只读工具）
-python src/vibe_lens.py --repo ..\koi --no-analyze          # Dart：139 文件 / 待处理 3（结构性环 11 单列）
-python src/vibe_lens.py --repo ..\soulbridge --no-analyze   # TS：37 源文件 / 待处理 3 / 包外 166（12 接进图）
+python src/vibe_lens.py --repo ..\koi --no-analyze          # Dart：数字以当次输出为准（规则 44）
+python src/vibe_lens.py --repo ..\soulbridge --no-analyze   # TS：数字以当次输出为准
 python src/vibe_lens.py --repo ..\koi --semgrep-config <规则.yml>   # 眼线：dart analyze + gitleaks + semgrep
 python src/vibe_lens.py --repo ..\soulbridge --eyes-net            # 眼线再加 npm audit（联网）
 python src/vibe_lens.py --repo ..\soulbridge --trace sqlite # 反查：波及面里带包外脚本
