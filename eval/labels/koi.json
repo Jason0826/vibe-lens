@@ -1,16 +1,10 @@
 {
   "repo": "koi",
   "schema_version": 1,
-  "labeled_at": "2026-12-09T14:10+08:00",
+  "labeled_at": "2026-12-10T11:20+08:00",
   "labeled_by": "lead",
   "note": "标注的是工具的**建议动作**对不对（不是数字算得对不对）：dead=该删/该接，clone=该抽，cycle=该拆，hub=该认领。标那时 koi HEAD e76b0ec、137 源文件、18 条开放发现。",
   "findings": {
-    "dead|ui/lib/src/engine/engine_command.dart": {
-      "verdict": "true",
-      "why": "口径修好后（v0.6.4：脚本的 import 也算引用者）它单列成「仅脚本引用」——主张成立：产品代码里确实没人用它，ui/tool/supervisor_smoke.dart（@tool koi-supervisor-smoke）在用它。建议也对：别删，先看那个烟测；要退场就连烟测一起退。修口径前这条是假（报成「仅测试引用」）。",
-      "by": "lead",
-      "at": "2026-12-07T23:38+08:00"
-    },
     "clone|clone-27a902401e62": {
       "verdict": "true",
       "why": "host_launch.dart 里 _resolvePackaged（173-181）与 _resolveDev（229-237）两次 _assemble 调用传同一批 9 个参数（agentJar/bootJar/appDataDir/port/warmSeconds/group/spiderClass/spiderJar/sourceJar）。抽成两个局部变量即可去重，两处布局的差异（java/classes/workingDirectory/d2jDir/prebuiltDir）保持不动。",
@@ -82,6 +76,24 @@
       "why": "plugin.json 的唯一权威定义（解析/校验/compat 写侧），loader、UI 与测试都从它取形状；扇入 10 说明它是契约层，改它会波及所有插件路径——正是枢纽该被看见的理由。",
       "by": "lead",
       "at": "2026-12-09T14:10+08:00"
+    },
+    "dead|ui/lib/src/runtimes/csp/payload.dart": {
+      "verdict": "true",
+      "why": "只被脚本引用（tool/ 下的探针在用），产品代码没人 import 它；文件开头是 CSP 解析的载荷模型，属于运行时的声明式数据类型。要么把它当库接进图，要么承认探针是它的入口。",
+      "by": "lead",
+      "at": "2026-12-10T11:20+08:00"
+    },
+    "clone|clone-0bf72b57890d": {
+      "verdict": "true",
+      "why": "play_gateway 的两处失败上报块（stream 端点 catch 里的 _recordFailure + _report）9 行逐字相同，只有 endpoint/phase 字面量不同；共变 100%（每次改都一起动）——典型的该抽参数化 helper。",
+      "by": "lead",
+      "at": "2026-12-10T11:20+08:00"
+    },
+    "clone|clone-627b4aaf8937": {
+      "verdict": "true",
+      "why": "同一文件两处（proxy 端点与上面 stream 端点）的失败上报块又一次逐字相同，共变 100%；与 clone-0bf72b57890d 是同一类问题，抽一个 _recordAndReport(endpoint, phase, ticket, failure, watch) 可一次收掉。",
+      "by": "lead",
+      "at": "2026-12-10T11:20+08:00"
     }
   },
   "label_history": [
@@ -100,6 +112,14 @@
       "at": "2026-12-07T23:10+08:00",
       "dropped": "2026-12-09T14:10+08:00",
       "reason": "koi 改了 local_stack 的装配块，这一簇被新簇替代（内容 id 变了）"
+    },
+    {
+      "key": "dead|ui/lib/src/engine/engine_command.dart",
+      "why": "口径修好后（v0.6.4：脚本的 import 也算引用者）它单列成「仅脚本引用」——主张成立：产品代码里确实没人用它，ui/tool/supervisor_smoke.dart（@tool koi-supervisor-smoke）在用它。建议也对：别删，先看那个烟测；要退场就连烟测一起退。修口径前这条是假（报成「仅测试引用」）。",
+      "by": "lead",
+      "at": "2026-12-07T23:38+08:00",
+      "dropped": "2026-12-10T11:20+08:00",
+      "reason": "文件已被删除（koi 合并里清掉了 engine_command.dart），发现随之消失"
     }
   ]
 }
