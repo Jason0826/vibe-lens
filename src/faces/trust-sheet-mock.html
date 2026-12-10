@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>体检单 · 方案 E</title>
+<style>
+/* 体检单：把"检查项 + 结果 + 没查"画成一张表，而不是一张网。
+   ✓ 查过没命中 · ● 命中几处 · — 没查 · ? 判不了 */
+:root{--bg:#0a0a0a;--card:#111;--line:#262626;--soft:#1d1d1d;--ink:#ededed;--ink2:#a1a1a1;--ink3:#666;
+ --accent:#5e6ad2;--amber:#d9a441;--green:#3fb950;--red:#e5484d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 ui-sans-serif,"Inter","Segoe UI","Microsoft YaHei",sans-serif}
+#top{display:flex;gap:14px;align-items:center;padding:12px 22px;border-bottom:1px solid var(--line)}
+#top .name{font-weight:600}#top .name b{color:var(--accent)}
+#top .m{font-size:12px;color:var(--ink3)}#top .g{flex:1}
+.btn{border:1px solid var(--line);background:transparent;color:var(--ink2);border-radius:6px;padding:4px 10px;font:12px/1.4 inherit}
+.wrap{max-width:1280px;margin:0 auto;padding:26px 22px 0}
+.verdict{display:flex;align-items:flex-end;gap:18px;margin-bottom:18px}
+.verdict h1{margin:0;font-size:22px;font-weight:600;letter-spacing:-.4px}
+.verdict h1 em{font-style:normal;color:var(--amber)}
+.verdict .sub{font-size:12px;color:var(--ink2);padding-bottom:3px}
+.stamp{margin-left:auto;font:11px/1.4 ui-monospace,monospace;color:var(--ink3);text-align:right}
+.sheet{display:grid;grid-template-columns:1.75fr 1fr;gap:14px}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+th,td{text-align:left;padding:11px 14px;border-bottom:1px solid var(--soft);font-size:13px;vertical-align:middle}
+th{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink3);font-weight:500;background:#0d0d0d}
+tr:last-child td{border-bottom:none}
+td.item{color:var(--ink)}
+td.item small{display:block;color:var(--ink3);font-size:11px;margin-top:2px}
+td.res{white-space:nowrap;font-variant-numeric:tabular-nums}
+.ic{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;font-size:11px;margin-right:7px;vertical-align:-3px}
+.ic.ok{color:var(--green);border:1px solid #1f4228;background:#0e1a12}
+.ic.hit{color:var(--amber);border:1px solid #453415;background:#1b1408}
+.ic.skip{color:var(--ink3);border:1px solid #2b2b2b;background:#151515}
+.ic.q{color:var(--amber);border:1px solid #453415;background:#141005}
+.num{font:600 15px/1 ui-monospace,monospace;margin-right:4px}
+tr.dim td.item{color:var(--ink2)}
+.side{display:flex;flex-direction:column;gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:13px 15px}
+.card h3{margin:0 0 9px;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink3);font-weight:500}
+.step{display:flex;gap:9px;padding:6px 0;border-bottom:1px solid var(--soft);font-size:12.5px}
+.step:last-child{border-bottom:none}
+.step i{font:10px/1.7 ui-monospace,monospace;font-style:normal;color:var(--accent);background:#23263f;
+ width:16px;height:16px;border-radius:5px;display:grid;place-items:center;flex:0 0 auto;margin-top:2px}
+.step .w{display:block;color:var(--ink3);font-size:11px}
+.code{font:11px/1.75 ui-monospace,monospace;color:#98a0b3;white-space:pre-wrap;background:#0a0a0a;
+ border:1px solid var(--soft);border-radius:6px;padding:8px 10px}
+.legend{margin-top:12px;font-size:11px;color:var(--ink3)}
+.legend span{margin-right:14px}
+#rest{margin:16px 0 0;border:1px dashed var(--line);border-radius:10px;height:200px}
+</style></head><body>
+<div id="top">
+  <span class="name"><b>koi</b> 体检单</span><span class="m">2026-12-10 11:38 · HEAD 027efff</span>
+  <span class="g"></span><button class="btn">检查明细</button><button class="btn">沙盘</button>
+</div>
+<div class="wrap">
+  <div class="verdict">
+    <h1>10 项查过 · <em>8 项没查 / 判不了</em></h1>
+    <div class="sub">能信的部分写在下面；不能信的部分也写出来。</div>
+    <div class="stamp">只读审计：写目标仓 0 字节<br>1481 个文件指纹</div>
+  </div>
+  <div class="sheet">
+    <table>
+      <thead><tr><th style="width:46%">检查项</th><th>结果</th><th style="width:34%">说明</th></tr></thead>
+      <tbody>
+        <tr><td class="item">死码<small>没人引用的产品文件</small></td>
+          <td class="res"><span class="ic hit">●</span><span class="num">1</span>处</td>
+          <td>csp/payload.dart（仅被脚本引用）</td></tr>
+        <tr><td class="item">重复<small>逐字近乎相同</small></td>
+          <td class="res"><span class="ic hit">●</span><span class="num">9</span>簇</td>
+          <td>两处失败上报块共变 100%</td></tr>
+        <tr><td class="item">结构<small>环 / 枢纽</small></td>
+          <td class="res"><span class="ic hit">●</span><span class="num">5</span>处</td>
+          <td>1 文件环 + 4 枢纽；16 条结构性环单列</td></tr>
+        <tr><td class="item">类型检查<small>dart analyze</small></td>
+          <td class="res"><span class="ic ok">✓</span>0 条</td><td>仓级跑过</td></tr>
+        <tr class="dim"><td class="item">密钥<small>硬编码凭据</small></td>
+          <td class="res"><span class="ic skip">—</span>没查</td><td>gitleaks 未安装</td></tr>
+        <tr class="dim"><td class="item">逻辑味道 / 注入<small>空 catch / 危险 API</small></td>
+          <td class="res"><span class="ic skip">—</span>没查</td><td>semgrep 缺规则（2 项）</td></tr>
+        <tr class="dim"><td class="item">动态入口<small>测试真的跑过哪</small></td>
+          <td class="res"><span class="ic skip">—</span>没查</td><td>没给 coverage</td></tr>
+        <tr class="dim"><td class="item">板块职责<small>这块是干嘛的</small></td>
+          <td class="res"><span class="ic hit">●</span>13/25</td><td>12 处未标注</td></tr>
+        <tr><td class="item">承诺验收<small>当初说的事做到没</small></td>
+          <td class="res"><span class="ic q">?</span><span class="num">6</span>项</td>
+          <td>证据过期 / 命令没跑 / 分母漂移</td></tr>
+        <tr><td class="item">测试引用<small>只有测试在用的代码</small></td>
+          <td class="res"><span class="ic ok">✓</span>0 处</td><td>—</td></tr>
+      </tbody>
+    </table>
+    <div class="side">
+      <div class="card"><h3>处方 · 先做这三件</h3>
+        <div class="step"><i>1</i><div>补两只眼线<span class="w">装 gitleaks；给 semgrep 规则</span></div></div>
+        <div class="step"><i>2</i><div>跑承诺门禁<span class="w">node gates/run-gates.mjs</span></div></div>
+        <div class="step"><i>3</i><div>看 15 张修复单<span class="w">先看 csp/payload.dart</span></div></div>
+      </div>
+      <div class="card"><h3>凭什么信</h3>
+        <div style="font-size:12px;color:var(--ink2)">精确率 13/15 · 标注 15/15 · 召回 8/8</div>
+        <div class="code">python eval/precision.py --repo koi
+python eval/inject_recall.py --repo koi</div>
+      </div>
+    </div>
+  </div>
+  <div class="legend"><span><span class="ic ok">✓</span>查过未命中</span><span><span class="ic hit">●</span>命中</span><span><span class="ic skip">—</span>没查</span><span><span class="ic q">?</span>判不了</span></div>
+  <div id="rest"></div>
+</div>
+</body></html>

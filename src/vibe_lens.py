@@ -21,7 +21,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # 版本号只在这一处声明：CHANGELOG.md 顶部必须与它一致（self_check 会对账，
 # 防"代码一处、文档一处"的漂移，规则 6/27）。发版时改这里 + CHANGELOG + 打 tag。
-VERSION = "0.6.18"
+VERSION = "0.6.19"
 
 DIRECTIVE_RE = re.compile(r"^\s*(?:import|export|part)\s+['\"]([^'\"]+)['\"]", re.M)
 NAME_RE = re.compile(r"^name:\s*([^\s#]+)", re.M)
@@ -2750,6 +2750,15 @@ def git_head(repo: Path):
     return txt if len(txt) == 40 else None
 
 
+def _embed(obj):
+    """把 Python 对象嵌进 <script>：**所有** JSON 占位符都必须过这里。
+
+    只转义 `</`（避免提前闭合 <script>）——仓内原文可能带 `</script>`（克隆片段/字符串常量），
+    2026-12-10 审计指出 `__FINDINGS__` 当时没走这一步：一页会整页变黑，而 js_gate 在写盘之后才跑。
+    """
+    return json.dumps(obj, ensure_ascii=False).replace("</", "<\\/")
+
+
 def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rules_path: Path = None,
          diff_path: Path = None, history_window: int = 200,
          semgrep_config: Path = None, eyes_net: bool = False, token_ignore_path: Path = None,
@@ -3094,13 +3103,13 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
                         "repo": str(repo)}, ensure_ascii=False)
     # **单次替换**：注入的内容自己可能带占位符（源码里就写着 __DATA__——本仓的 template.html 就是），
     # 链式 .replace 会把已经注入的 JSON 再替换一遍，把字符串截断成语法错误（2026-12-08 自审真踩过）。
+    # 所有 JSON 占位符都必须过 _embed()：仓内原文可能带 </script>，不转义会提前闭合脚本。
     table = {
-        "__DATA__": json.dumps(graph, ensure_ascii=False),
-        "__FINDINGS__": json.dumps(findings, ensure_ascii=False),
-        # 源码是任意文本，必须转义 </ 免得提前闭合 <script>
-        "__SRC__": json.dumps(search, ensure_ascii=False).replace("</", "<\\/"),
+        "__DATA__": _embed(graph),
+        "__FINDINGS__": _embed(findings),
+        "__SRC__": _embed(search),
         # 目标验收：没有就注空对象，页面自己说"没有验收单 → 判不了"（降级不静默）
-        "__GOALS__": json.dumps(goals, ensure_ascii=False).replace("</", "<\\/") if goals else "{}",
+        "__GOALS__": _embed(goals) if goals else "{}",
         "__TITLE__": f"{repo.name} 代码沙盘",
         "__STAMP__": stamp,
     }

@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>自检动画 · 方案 F</title>
+<style>
+/* 开机自检式动画：一行一行亮，最后落成一句话。
+   #t=<秒> 可冻结在某一帧（无头截图用）。 */
+:root{--bg:#0a0a0a;--ink:#ededed;--ink2:#a1a1a1;--ink3:#666;--line:#262626;
+ --accent:#5e6ad2;--amber:#d9a441;--green:#3fb950}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:radial-gradient(1000px 500px at 50% 35%,#101018 0,#0a0a0a 70%);
+ color:var(--ink);font:14px/1.6 ui-sans-serif,"Inter","Segoe UI","Microsoft YaHei",sans-serif;
+ display:flex;align-items:center;justify-content:center}
+#stage{width:640px;max-width:92vw}
+#title{display:flex;align-items:baseline;gap:10px;margin-bottom:18px}
+#title b{font-size:15px;font-weight:600;letter-spacing:-.2px}
+#title span{font-size:11px;color:var(--ink3);font-family:ui-monospace,monospace}
+#bar{height:2px;background:#1a1a1a;border-radius:2px;overflow:hidden;margin-bottom:20px}
+#bar i{display:block;height:100%;width:0;background:var(--accent);transition:none}
+.row{display:flex;align-items:center;gap:10px;padding:7px 0;opacity:0;transform:translateY(4px);
+ transition:opacity .25s,transform .25s}
+.row.on{opacity:1;transform:none}
+.row .dot{width:18px;height:18px;border-radius:50%;display:grid;place-items:center;font-size:11px;flex:0 0 auto}
+.row.pending .dot{border:1px solid #2b2b2b;background:#141414}
+.row.pending .dot::after{content:"";width:6px;height:6px;border-radius:50%;background:#3a3a3a;animation:pulse 1s infinite}
+@keyframes pulse{50%{opacity:.25}}
+.row .txt{flex:1}
+.row .val{font:11px/1 ui-monospace,monospace;color:var(--ink3)}
+.row.ok .dot{color:var(--green);border:1px solid #1f4228;background:#0e1a12}
+.row.hit .dot{color:var(--amber);border:1px solid #453415;background:#1b1408}
+.row.skip .dot{color:var(--ink3);border:1px solid #2b2b2b;background:#151515}
+.row.q .dot{color:var(--amber);border:1px solid #453415;background:#141005}
+.row.skip .txt,.row.q .txt{color:var(--ink2)}
+#fin{margin-top:24px;padding-top:18px;border-top:1px solid var(--line);opacity:0;transition:opacity .4s}
+#fin.on{opacity:1}
+#fin .big{font-size:20px;font-weight:600;letter-spacing:-.3px}
+#fin .big em{font-style:normal;color:var(--amber)}
+#fin .sub{margin-top:6px;color:var(--ink2);font-size:12px}
+#fin .next{margin-top:12px;font:11px/1.7 ui-monospace,monospace;color:#98a0b3;background:#0d0d0d;
+ border:1px solid #1d1d1d;border-radius:6px;padding:8px 10px}
+#replay{position:fixed;right:16px;bottom:14px;font:11px/1 ui-monospace,monospace;color:var(--ink3)}
+</style></head><body>
+<div id="stage">
+  <div id="title"><b>koi · 自检</b><span>156 文件 · 25 板块 · 027efff</span></div>
+  <div id="bar"><i></i></div>
+  <div id="rows"></div>
+  <div id="fin">
+    <div class="big">10 项查过 · <em>8 项没查 / 判不了</em></div>
+    <div class="sub">能信的部分在上面；不能信的部分也在上面。</div>
+    <div class="next">下一步：装 gitleaks · 给 semgrep 规则 · node gates/run-gates.mjs</div>
+  </div>
+</div>
+<div id="replay">#t=秒 冻结 · 刷新重播</div>
+<script>
+const STEPS = [
+  { txt: "扫描工作区", val: "156 文件", cls: "ok", d: 0.15 },
+  { txt: "建依赖图", val: "25 板块 · 1203 边", cls: "ok", d: 0.45 },
+  { txt: "查死码", val: "1 处", cls: "hit", d: 0.75 },
+  { txt: "查重复", val: "9 簇", cls: "hit", d: 1.0 },
+  { txt: "查结构（环 / 枢纽）", val: "5 处待处理", cls: "hit", d: 1.25 },
+  { txt: "类型眼线 dart analyze", val: "0 条", cls: "ok", d: 1.55 },
+  { txt: "密钥眼线 gitleaks", val: "没装", cls: "skip", d: 1.85 },
+  { txt: "逻辑眼线 semgrep", val: "缺规则", cls: "skip", d: 2.1 },
+  { txt: "动态入口 coverage", val: "没给", cls: "skip", d: 2.3 },
+  { txt: "承诺验收 goals", val: "6 项判不了", cls: "q", d: 2.55 },
+];
+const ICON = { ok: "✓", hit: "●", skip: "—", q: "?" };
+const rows = document.getElementById("rows");
+rows.innerHTML = STEPS.map((s, i) =>
+  `<div class="row pending" data-i="${i}"><span class="dot"></span><span class="txt">${s.txt}</span><span class="val">…</span></div>`
+).join("");
+const bar = document.querySelector("#bar i");
+const fin = document.getElementById("fin");
+const TOTAL = 3.1;
+
+function render(t) {
+  document.querySelectorAll(".row").forEach((el, i) => {
+    const s = STEPS[i];
+    if (t >= s.d) {
+      el.className = "row on " + s.cls;
+      el.querySelector(".dot").textContent = ICON[s.cls];
+      el.querySelector(".val").textContent = s.val;
+    } else if (t >= s.d - 0.25) {
+      el.className = "row on pending";
+    } else {
+      el.className = "row pending";
+    }
+  });
+  bar.style.width = Math.min(100, (t / TOTAL) * 100) + "%";
+  fin.classList.toggle("on", t >= TOTAL - 0.05);
+}
+
+const m = location.hash.match(/#t=([\d.]+)/);
+if (m) { render(parseFloat(m[1])); }
+else {
+  const t0 = performance.now();
+  const tick = (now) => {
+    const t = (now - t0) / 1000;
+    render(t);
+    if (t < TOTAL + 0.3) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+</script>
+</body></html>

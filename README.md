@@ -153,7 +153,7 @@ python src/vibe_lens.py --mcp
 半能  沙盘反查：源码内嵌进页面（koi 实测 0.77 MB / 93 文件），输入关键词当场查；**只搜 lib/ 的源码**
     （不含 tool/bin 与测试源码），字面匹配（中文词在英文命名里照样零命中）；总量 >8 MB 时不内嵌，
     页面明说"只搜路径"——降级不静默
-不能  改了名字/换顺序的"相似逻辑"（v1 换 token 级）
+不能  换顺序的"相似逻辑"（token 级只处理改名/换值，不重排）
 不能  文件内死函数的完整覆盖（借 dart analyze 的 unused_*/dead_code，间接报告）
 能  TS/JS 包（`package.json` + `src/`）：`import … from` / `export … from` / `import type` /
     `import('x')` / `require('x')` 都算边；`./x.js → x.ts`（NodeNext 的真实写法）、`./dir → dir/index.ts`；
@@ -172,9 +172,9 @@ python src/vibe_lens.py --mcp
     所以按仓根的 `tsconfig.json` 跑一次；找不到配置就说"没装配置"（不是"没报错"）
 不能  CommonJS 的 `require` 只认字面量；`require(path.join(...))` 这种算出来的路径解析不了
 半能  枢纽阈值是工具默认（源码根内被 ≥10 个文件直接 import），不是被测仓的真理——大了就认领，小了就等
-只扫  Dart/Flutter 包（`pubspec.yaml` + `lib/`）与 TS/JS 包（`package.json` + `src/`）；
-    Java / 运行时透视在路线图上
-未证  报得准不准（假阳性率零数据）——"能抓"已变异验证且牙齿常驻看守（test/mutate_check.py），"报的都该删"未测
+只扫  Dart/Flutter 包（`pubspec.yaml` + `lib/`）、TS/JS 包（`package.json` + `src/`）与 Python 包
+   （`pyproject.toml` + `src/`）；Java 在路线图上（运行时透视 v0.6.13 已落地：`--coverage`）
+部分  报得准不准：per-kind 精确率有人工标注（见 §评测），召回有注入实验；"报的都该删"仍未证
 未证  反射/字符串路由等动态入口会不会被误判成死码——动人家代码前先问 agent
 不做  内置模型：判定必须可复算，所以工具本身不调用任何模型（建议层在候选池 14，且永进不了判定层）；
      "语义"目前靠外部人/agent 用 --set-label / --set-rule 写进来，每条带 by 与 at
@@ -259,6 +259,7 @@ v0.6.4 修完口径后重测（23:3x，标注集跟着发现一起收敛）：
 |---|---|---|---|---|---|
 | koi（首测 18 条 → 修口径后 9 条） | 0/1 → **1/1** | 4/5 | 0/10 → 0/1 | 2/2 | 6/18 → **7/9** |
 | soulbridge（9 条 → 7 条） | 0/1 | 1/3 | 0/2 → 无环可判 | 3/3 | 4/7 |
+| koi（2026-12-10 11:20，HEAD `027efff`，15 条） | 1/1 | **8/9** | 0/1 | 4/4 | **13/15** |
 
 读数（它决定下一件做什么，不是拿来宣传的）：**枢纽是事实**（扇入算出来的，两个仓全中）；
 **克隆要看语义**（koi 0.8——门面式参数表不算重复；soulbridge 0.33——迁移里的历史 DDL 不是该合并的重复）；
@@ -425,14 +426,14 @@ v0.6.4 修完口径后重测（23:3x，标注集跟着发现一起收敛）：
 | 眼线执行 v0.1 | **装了就跑**（P1 第二刀）：gitleaks（密钥，离线 + `--redact`，**按源码根扫**不扫 .git）、semgrep（`--semgrep-config` 指规则，本工具不联网拉）、npm audit（`--eyes-net` 才联网）。结果归一成 `file:line:code` 进同一份 findings；跑不成（退出码异常 / 没报告 / JSON 坏）= `failed`，绝不冒充 0 条；`.cmd` 包装（npm）经 `cmd /c` 调。实测：koi gitleaks 139 文件 0 条、semgrep（eval 临时规则）26 条、soulbridge npm audit 0 条。自检 180 → 190 项 | ✅ 2026-12-08 |
 | 自审 v0.1 | **它终于能审自己**（P2）：Python 探测器（pyproject + src-layout，`__main__` 守卫算入口）+ `python -m compileall` 眼线（**只声称语法**，不冒充类型检查）。自审例外：`--repo .` 时 out/·labels/·rules/ 是自己的家，只读约束只给别人的仓。顺手修两个真问题：`build_faces.py` 模块级代码（import 即执行）收进 `main()`、`--repo .` 时产物掉进 `out/` 根（`Path(".").name` 为空）。实测本仓 48 源文件 / 5 包：**产品代码 0 死码**，所有死码与克隆都在 testdata 夹具里。自检 190 → 199 项 | ✅ 2026-12-08 |
 | 改动体检 v0.1 | **这次动了什么**（P3，贴近 code review 的那一半）：`--diff` 之外新增 `findings.diff.audit`——用两次快照的 HEAD 跑 `git diff --name-only`，把改动分成 产品/测试/包外/生成物/删除 五类，点名**碰到的枢纽**（扇入）、**新长与消掉的死码**、**踩没踩红线**（没立红线就说"判不了"）、**测试动没动**；同一棵树重扫说"没有改动可体检"，不编。终端 / 对比弹窗 / 开工单三处渲染同一份 headline。自检 199 → 209 项 | ✅ 2026-12-08 |
-| 机器接口 v0.1 | **agent 读图的标准格式**（#10，按 `docs/design/machine-interface.md` 实现）：`--mcp` 以 MCP 服务器跑在 stdio，三个只读工具 `vibe_lens_health`（文件数 + 健康三组 + 最该看的点 + 眼线状态）/ `vibe_lens_trace`（关键词 → 命中 + 反向闭包 + 受影响测试）/ `vibe_lens_diff`（身份级差异 + 改动体检）。参数是显式 schema（`repo` 必填，不替调用方猜）；未注册工具 / 缺必填 / 坏 JSON 都有明确错误且服务器不退出；工具失败回 `isError`；**扫描日志全部改道 stderr**（stdout 只出协议）。实测 koi：146 文件 / trace 5 命中 / diff 走通审计。自检 210 → 244 项 | ✅ 2026-12-08 |
-| 修复单 v0.1 | **看见 → 治好**（#7，按 `docs/design/fix-tickets.md` 实现）：扫描时在 `out/<repo>/` 落 `tickets.json` + `tickets.md`，一张单五段（`id` / `kind` / `where` / `why` / `done`）。id 复用发现的稳定身份（`dead|文件`、`clone|id`、`cycle|kind|成员`、`hub|文件`、`redline|…`），`done` 按类写死判据（死码接上或删 / 克隆按共变率分「该抽」与「别硬抽」 / 环给最小断点 / 枢纽认领或拆分 / 红线改方向）。**独立产物、不进判定**：findings 里只有 `_tickets: {count, file}` 指针；干净仓零张单；排序按严重度、不出总分。实测 koi：10 张（1 仅脚本 + 6 克隆 + 1 文件环 + 2 枢纽）。自检 218 → 244 项 | ✅ 2026-12-08 |
-| token 级克隆 v0.1 | **改了名字的复制粘贴也抓得到**（#2，按 docs/design/token-clones.md 实现）：字符串→`$STR`、数字→`$NUM`、标识符→`$ID`（关键字保留），窗口与归并复用逐字克隆那一套。**独立 kind** `findings.clones_token`（前缀 `tok-`）：不混进人工簇、不进共变率/健康分量/diff/修复单；默认只报数不劝修；生成物簇单列；同 span 的逐字重复不重复报。白名单 `labels/token-clone-ignore.json`（`--token-ignore`）：每条要 file/anchor/why/by/at，缺署名必抛；命中标 exempt 并报条数。实测 koi：38 簇（146 文件）。自检 224 → 244 项 | ✅ 2026-12-08 |
-| 时间线与热点 v0.1 | **AI 原地打转看得见**（#8，按 docs/design/timeline-hotspots.md 实现）：`findings.hotspots` = **churn（窗口内该文件被改过几次，不看行数）≥ 10 ∩ 挂着严重结论**（死码/重复/环成员/枢纽/红线）；没有结论的同频文件不入选；每条带 `why`，列前 5、其余报数。`findings.timeline` 只在**两次快照**时说话（克隆簇 from→to）；一次快照写「没有基线」并说怎么补；非 git 仓写「churn 算不了 + 原因」。churn 复用扫描里那次 git log，不重跑。实测 koi：3 处（local_engine 改过 55 次挂着重复簇）。自检 231 → 244 项 | ✅ 2026-12-08 |
-| 运行时透视 v0.1 | **跑过的行是活的证据**（#9，按 docs/design/runtime-coverage.md 实现）：`--coverage lcov.info\|coverage.xml`——**本工具永不执行目标仓代码**，只解析你给的 coverage。图节点带 `runtime` 三态（hit/miss/unknown）；没给就全 unknown 并写「没跑过判不了，不等于死码」；**静态死码 ∩ 运行跑过 = 动态入口**，进 `coverage.contradictions` 单列，修复单里写「别直接删」。格式不认识直接抛。自检 236 → 244 项 | ✅ 2026-12-08 |
-| 最小 CI v0.1 | **离线门禁随行**（#13 前半，边界 18）：`.github/workflows/ci.yml` 在 3.10/3.12 上跑 `compileall` + 自检；3.12 再跑**牙齿**（7 变异必须全红）；最后对 `testdata/fixture` 扫一遍 + `eval/precision.py --repo fixture`（4/4，离线可复算）。**眼线不进 CI**（取决于本机装了什么）。夹具标了 4 条真（2 孤儿 + 1 传递死码 + 1 克隆），给精确率一条不会漂的基线。分发仍是单文件（`git archive`），CI 里不做安装步骤——验的就是解压即跑。自检仍 244 项 | ✅ 2026-12-08 |
+| 机器接口 v0.1 | **agent 读图的标准格式**（#10，按 `docs/design/machine-interface.md` 实现）：`--mcp` 以 MCP 服务器跑在 stdio，三个只读工具 `vibe_lens_health`（文件数 + 健康三组 + 最该看的点 + 眼线状态）/ `vibe_lens_trace`（关键词 → 命中 + 反向闭包 + 受影响测试）/ `vibe_lens_diff`（身份级差异 + 改动体检）。参数是显式 schema（`repo` 必填，不替调用方猜）；未注册工具 / 缺必填 / 坏 JSON 都有明确错误且服务器不退出；工具失败回 `isError`；**扫描日志全部改道 stderr**（stdout 只出协议）。实测 koi：146 文件 / trace 5 命中 / diff 走通审计。自检 210 → 259 项 | ✅ 2026-12-08 |
+| 修复单 v0.1 | **看见 → 治好**（#7，按 `docs/design/fix-tickets.md` 实现）：扫描时在 `out/<repo>/` 落 `tickets.json` + `tickets.md`，一张单五段（`id` / `kind` / `where` / `why` / `done`）。id 复用发现的稳定身份（`dead|文件`、`clone|id`、`cycle|kind|成员`、`hub|文件`、`redline|…`），`done` 按类写死判据（死码接上或删 / 克隆按共变率分「该抽」与「别硬抽」 / 环给最小断点 / 枢纽认领或拆分 / 红线改方向）。**独立产物、不进判定**：findings 里只有 `_tickets: {count, file}` 指针；干净仓零张单；排序按严重度、不出总分。实测 koi：10 张（1 仅脚本 + 6 克隆 + 1 文件环 + 2 枢纽）。自检 218 → 259 项 | ✅ 2026-12-08 |
+| token 级克隆 v0.1 | **改了名字的复制粘贴也抓得到**（#2，按 docs/design/token-clones.md 实现）：字符串→`$STR`、数字→`$NUM`、标识符→`$ID`（关键字保留），窗口与归并复用逐字克隆那一套。**独立 kind** `findings.clones_token`（前缀 `tok-`）：不混进人工簇、不进共变率/健康分量/diff/修复单；默认只报数不劝修；生成物簇单列；同 span 的逐字重复不重复报。白名单 `labels/token-clone-ignore.json`（`--token-ignore`）：每条要 file/anchor/why/by/at，缺署名必抛；命中标 exempt 并报条数。实测 koi：38 簇（146 文件）。自检 224 → 259 项 | ✅ 2026-12-08 |
+| 时间线与热点 v0.1 | **AI 原地打转看得见**（#8，按 docs/design/timeline-hotspots.md 实现）：`findings.hotspots` = **churn（窗口内该文件被改过几次，不看行数）≥ 10 ∩ 挂着严重结论**（死码/重复/环成员/枢纽/红线）；没有结论的同频文件不入选；每条带 `why`，列前 5、其余报数。`findings.timeline` 只在**两次快照**时说话（克隆簇 from→to）；一次快照写「没有基线」并说怎么补；非 git 仓写「churn 算不了 + 原因」。churn 复用扫描里那次 git log，不重跑。实测 koi：3 处（local_engine 改过 55 次挂着重复簇）。自检 231 → 259 项 | ✅ 2026-12-08 |
+| 运行时透视 v0.1 | **跑过的行是活的证据**（#9，按 docs/design/runtime-coverage.md 实现）：`--coverage lcov.info\|coverage.xml`——**本工具永不执行目标仓代码**，只解析你给的 coverage。图节点带 `runtime` 三态（hit/miss/unknown）；没给就全 unknown 并写「没跑过判不了，不等于死码」；**静态死码 ∩ 运行跑过 = 动态入口**，进 `coverage.contradictions` 单列，修复单里写「别直接删」。格式不认识直接抛。自检 236 → 259 项 | ✅ 2026-12-08 |
+| 最小 CI v0.1 | **离线门禁随行**（#13 前半，边界 18）：`.github/workflows/ci.yml` 在 3.10/3.12 上跑 `compileall` + 自检；3.12 再跑**牙齿**（7 变异必须全红）；最后对 `testdata/fixture` 扫一遍 + `eval/precision.py --repo fixture`（4/4，离线可复算）。**眼线不进 CI**（取决于本机装了什么）。夹具标了 4 条真（2 孤儿 + 1 传递死码 + 1 克隆），给精确率一条不会漂的基线。分发仍是单文件（`git archive`），CI 里不做安装步骤——验的就是解压即跑。自检仍 259 项 | ✅ 2026-12-08 |
 | 信任面板 v0.1 | **可观测性就是安全感**（v0.6.18）：`findings.trust` 四段——① 查了什么（文件/板块/眼线 `1/4` 这种比例，不写"已检查"）② **没查什么**（逐条点名：眼线没装/缺规则、没给 coverage、板块未标注、结构性环单列、token 只报数、承诺 N 项判不了）③ 凭什么信（取数时刻 + HEAD + 只读审计 + **复算命令原文**）④ 下一步（直接取修复单前 3 张）。页面顶部折叠一行，`#selftest-trust` 展开；终端打四行。**不给信任度百分比**（那只会诱导刷分）；面板不新增判定，全由既有字段派生。实测 koi（12-10 11:38，HEAD 027efff）：156 文件 / 眼线 1/4 / **8 处判不了**。自检 248 → 254 项 | ✅ 2026-12-10 |
-| 二维降噪 v0.1 | **线乱的三把梳子，先给两把**（#12，按 docs/design/views-denoise.md 实现）：**板块钻取**（双击节点 / `#drill` → 只看所在板块 + 直接邻居，面包屑写着回全仓）；**邻接矩阵**（顶栏「矩阵」/ `#matrix` → 板块 × 板块，格子亮=有 import，点一格回图上只看这两个板块）；**边捆绑暂缓**（Cytoscape bezier 没法按模块中心布线，不假装做了）。视图不改判据、节点集合不变；自检加 2 条（模板里必须有钻取/矩阵与无头钩子，拿旧模板验过是红的）。自检 242 → 244 项 | ✅ 2026-12-08 |
+| 二维降噪 v0.1 | **线乱的三把梳子，先给两把**（#12，按 docs/design/views-denoise.md 实现）：**板块钻取**（双击节点 / `#drill` → 只看所在板块 + 直接邻居，面包屑写着回全仓）；**邻接矩阵**（顶栏「矩阵」/ `#matrix` → 板块 × 板块，格子亮=有 import，点一格回图上只看这两个板块）；**边捆绑暂缓**（Cytoscape bezier 没法按模块中心布线，不假装做了）。视图不改判据、节点集合不变；自检加 2 条（模板里必须有钻取/矩阵与无头钩子，拿旧模板验过是红的）。自检 242 → 259 项 | ✅ 2026-12-08 |
 | 精确率评测 v0.1 | **"报得准"要有数**：`eval/precision.py` + `eval/labels/<仓>.json`——每条开放发现标「真 / 假 / 判不了」+ 依据 + 署名 + 时间，按 kind 分开算精确率（四种主张不同，**不合并总分**，规则 51）；没标注的不算通过；发现没了而标注还在 = 陈旧标注，点名。koi 18 条 / soulbridge 9 条全标完：koi 死码 0/1 · 克隆 4/5 · 环 0/10 · 枢纽 2/2（真 6/18），soulbridge 0/1 · 1/3 · 0/2 · 3/3（真 4/9）。读数是"下一件做什么"：环这一栏目前是噪声（父板块当杂项桶 / 内核与组装根同目录 / 页面互跳）、克隆要看语义（门面与迁移快照不算重复）。顺手标出三处口径缺口（side 脚本引用者、dead_references 同名误配、板块环粒度）。自检 157 → 170 项；变异两次证有牙 | ✅ 2026-12-07 |
 | 口径修正 v0.1 | **评测反哺判据**（P0 收尾）：① 脚本（`tool/` · `bin/` · `scripts/`）的 import 也算引用者，死码多一档 `script_only`（脚本是活代码的弱证据，单列不混进测试档）；② `dead_references` 对 import 行做解析校验，同名不同目录不再误配（字符串/脚本路径里的名字照旧算）；③ 新增 `cycle_shape`：板块环分「结构性」（父子板块 / 组装根接线）与「真缠绕」，结构性环单列不进待处理、但不消失，真缠绕照旧给断点候选——反证过"两个文件互引不算结构性"。实测 koi 待处理 **12 → 3**、soulbridge **5 → 3**；精确率 **koi 6/18 → 7/9、soulbridge 4/9 → 4/7**（假发现变真、噪声退场）。形状 `SCHEMA_VERSION` 5→6（旧产物拒比）；自检 170 → 180 项，变异 7/7 | ✅ 2026-12-07 |
 
@@ -440,7 +441,7 @@ v0.6.4 修完口径后重测（23:3x，标注集跟着发现一起收敛）：
 
 ```powershell
 python src/vibe_lens.py --version   # vibe-lens 0.6.6（唯一权威在 src/vibe_lens.py 的 VERSION）
-python test/self_check.py    # 244 项断言 / 13–20 秒（2026-12-08 实测；含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 假 tsc / 假眼线夹具）
+python test/self_check.py    # 259 项断言 / 13–20 秒（2026-12-08 实测；含两个真建 git 仓的夹具 + TS 夹具 + 多语言仓夹具 + 假 tsc / 假眼线夹具）
 python test/mutate_check.py  # 测试的牙齿：七处变异必须全红 / 约 105–215 秒（随负载波动）
 python eval/precision.py --repo koi   # 精确率：按标注集算每个 kind 的精确率（慢检查，不进 quick-test）
 ```

@@ -819,7 +819,7 @@ const refPrompt = f => {
 document.getElementById("deads").innerHTML = deadItems.length ? deadItems.map((d,i)=>
   `<div class="cluster" data-f="${d.file}" style="border-left:3px solid ${d.type==="零引用孤儿"||d.type==="传递死码"?"#e5534b":d.type==="仅脚本引用"?"#60a5fa":"#d8a834"}"><b>候选 ${String(i+1).padStart(2,"0")} · ${d.type}</b>
    <span class="loc">${d.file}</span><span class="loc">${d.ref}</span>${refLine(d.file)}</div>`).join("")
-  : "<div class='hint'>无 ✅</div>";
+  : "<div class='hint'>没有候选（这一项是算过的，不是没查）</div>";
 document.querySelectorAll("#deads .cluster").forEach(el => el.addEventListener("click", ()=>{
   const n = cy.getElementById(el.dataset.f);
   if (!n || !n.length) return;
@@ -887,7 +887,7 @@ document.getElementById("structs").innerHTML = (openSig.length || ackedSig.lengt
     + (structSig.length ? `<div class="hint">结构性环 ${structSig.length} 条（不计待处理：板块粒度或单个接线文件造成，理由见 findings.json · rules.structural_cycles）：${structSig.slice(0,3).map(s=>sigLabel(s)).join("；")}${structSig.length>3?" 等":""}</div>` : "")
     + (ackedSig.length ? `<div class="hint">已认领 ${ackedSig.length} 处（不算问题，理由：${ackedSig.slice(0,3).map(s=>s.why||"").join("；")}${ackedSig.length>3?" 等":""}）</div>` : "")
     + genHubRow
-  : "<div class='hint'>无 ✅</div>";
+  : "<div class='hint'>没有候选（这一项是算过的，不是没查）</div>";
 document.querySelectorAll("#structs .cluster").forEach(el => el.addEventListener("click", ()=>{
   const s = openSig[+el.dataset.s];
   if (!s) return;
@@ -931,6 +931,11 @@ if (F.analyzer_off) {
   anBox.innerHTML = `<div class='hint'>独立眼线没跑成（${AN_ERR || "没有可跑的眼线"}）——没有第二双眼睛，这里空不代表无警告</div>`;
 } else {
   const warns = F.analyzer_findings || [];
+  // **未查 ≠ 通过**（2026-12-10 审计）：这一段只覆盖真的跑过的眼线；没跑的要在这里点名。
+  const caps = F.capabilities || [];
+  const covered = caps.filter(c => c.status === "ran").map(c => c.label).join("、") || "（没有眼线跑过）";
+  const capSpoken = caps.filter(c => c.status !== "ran")
+    .map(c => `${c.label}（${c.status === "missing" ? "没装" : "没跑"}）`).join("、");
   const AN_SHOW = 12;   // 取舍要可见：列前 12 条，其余报数（明细都在 findings.json）
   const tagOf = tool => tool === "tsc --noEmit" ? "类型错误"
     : tool === "dart analyze" ? "分析器"
@@ -943,7 +948,7 @@ if (F.analyzer_off) {
     return `<div class="cluster" data-f="${wf}" data-tool="${w.tool}" style="border-left:3px solid #d8a834"><b>${tagOf(w.tool)} ${String(i+1).padStart(2,"0")} · ${w.code}</b>
      <span class="loc">${where}</span><span class="loc">${w.message}</span></div>`; }).join("")
     + (warns.length > AN_SHOW ? `<div class='hint'>另有 ${warns.length - AN_SHOW} 条未列（明细见 findings.json）</div>` : "")
-    : "<div class='hint'>无 ✅</div>";
+    : `<div class='hint'>这一段只覆盖跑过的：${covered}${capSpoken ? `；没查：${capSpoken}` : ""}——没查不等于没问题</div>`;
   anBox.innerHTML = body + (AN_ERR ? `<div class='hint' style="color:#d8a834">另有没跑成的分析单元：${AN_ERR}——那几块判不了，不是没问题</div>` : "");
   document.querySelectorAll("#ans .cluster").forEach(el => el.addEventListener("click", ()=>{
     const n = cy.getElementById(el.dataset.f);

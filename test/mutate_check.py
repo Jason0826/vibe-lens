@@ -201,6 +201,11 @@ def make_rigged(home: Path, target: Path) -> Path:
     (home / "src").mkdir(exist_ok=True)
     for f in ("vibe_lens.py", "template.html"):
         shutil.copy2(ROOT / "src" / f, home / "src" / f)
+    # 自检里有一条会读 eval/precision.py（"评测输出带 HEAD 锚"）——伪造根也得带上，
+    # 否则无牙版会因为 FileNotFoundError 崩掉，被误判成"红"（哨兵自证就失效了）。
+    (home / "eval").mkdir(exist_ok=True)
+    if (ROOT / "eval" / "precision.py").is_file():
+        shutil.copy2(ROOT / "eval" / "precision.py", home / "eval" / "precision.py")
     vendor = ROOT / "vendor" / "cytoscape.min.js"
     if vendor.is_file():
         (home / "vendor").mkdir(exist_ok=True)

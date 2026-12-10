@@ -2185,6 +2185,25 @@ check("信任面板进了产物页（页面里的 F.trust 不是空的）",
       '"trust"' in (_tk_out / "fixture-map.html").read_text(encoding="utf-8"),
       "page missing trust")
 
+# ---- 止血（v0.6.19）：未查 ≠ 通过 / 注入必须转义 / 评测锚 HEAD ----
+# 审计结论：页面在"只跑了一只眼线"时给「无 ✅」，让人误以为安全。这一段钉住它。
+_tpl_audit = (ROOT / "src" / "template.html").read_text(encoding="utf-8")
+check("未查不许画成通过：页面不再出现「无 ✅」这句",
+      "无 ✅" not in _tpl_audit, "template 仍在用「无 ✅」")
+check("未查要说清：面板里写明「只覆盖跑过的」并给没查的清单",
+      "只覆盖跑过的" in _tpl_audit and "capSpoken" in _tpl_audit, "missing honest hint")
+check("注入必须转义：所有 JSON 占位符都过 _embed()（含 __FINDINGS__）",
+      "def _embed(" in (ROOT / "src" / "vibe_lens.py").read_text(encoding="utf-8")
+      and '"__FINDINGS__": _embed(' in (ROOT / "src" / "vibe_lens.py").read_text(encoding="utf-8"),
+      "findings 未转义")
+_emb = getattr(vibe_lens, "_embed", None)
+check("_embed 真的把 </ 转掉（页面不会被 </script> 提前截断）",
+      _emb is not None and '</script><b>' not in _emb({"x": "</script><b>"})
+      and '\\/script' in _emb({"x": "</script><b>"}),
+      "no _embed" if _emb is None else str(_emb({"x": "</script><b>"}))[:120])
+check("评测输出带 HEAD 锚（换台机器也能说清标的是哪一版）",
+      "HEAD" in (ROOT / "eval" / "precision.py").read_text(encoding="utf-8"), "precision 无 HEAD")
+
 print("=" * 40)
 if failures:
     print(f"SELF-CHECK FAIL：{len(failures)} 项不过 -> {failures}")

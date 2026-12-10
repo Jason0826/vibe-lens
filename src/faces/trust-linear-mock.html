@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>信任面板 · Linear 风格（方案 D）</title>
+<style>
+/* 参考：Linear —— 深灰底 + 略亮卡片；Inter；4px 步进；#5e6ad2 只做强调。
+   与 Geist 方案的区别：用"卡片"分组而不是发丝线分栏。 */
+:root{
+  --bg:#0e0e11; --card:#15151a; --card-2:#1a1a21; --line:#25252d; --line-2:#2f2f3a;
+  --ink:#e8e8ec; --ink-2:#9b9ba6; --ink-3:#6b6b76;
+  --accent:#5e6ad2; --accent-soft:#23263f;
+  --amber:#d7a24a; --red:#e0565b; --green:#4caf72;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font:13px/1.6 ui-sans-serif,"Inter","Segoe UI","Microsoft YaHei",sans-serif}
+#top{display:flex;align-items:center;gap:14px;padding:12px 20px;border-bottom:1px solid var(--line)}
+#top .name{font-size:13px;font-weight:600}
+#top .name b{color:var(--accent)}
+#top .meta{font-size:11px;color:var(--ink-3)}
+#top .grow{flex:1}
+.btn{border:1px solid var(--line);background:var(--card);color:var(--ink-2);border-radius:6px;
+  padding:4px 9px;font:11px/1.4 inherit}
+.btn.pri{background:var(--accent-soft);border-color:#343a6b;color:#c7cdf7}
+.wrap{padding:20px;max-width:1520px}
+.ptitle{display:flex;align-items:center;gap:10px;margin:0 0 10px}
+.ptitle h2{margin:0;font-size:13px;font-weight:600}
+.ptitle .m{font-size:11px;color:var(--ink-3)}
+.pill{margin-left:auto;font:11px/1 ui-monospace,monospace;padding:5px 9px;border-radius:999px;
+  border:1px solid #4a3a1e;background:#221a0c;color:var(--amber)}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 13px;min-height:232px}
+.card h3{margin:0 0 10px;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3)}
+.big{font:600 24px/1.15 ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:-.02em}
+.big small{font:400 11px/1 inherit;color:var(--ink-3);margin-left:6px}
+.row{display:flex;justify-content:space-between;font-size:12px;color:var(--ink-2);padding:5px 0;
+  border-bottom:1px solid #1d1d24}
+.row:last-child{border-bottom:none}
+.row b{color:var(--ink);font-weight:500;font-variant-numeric:tabular-nums}
+ul{margin:6px 0 0;padding:0;list-style:none}
+li{display:flex;gap:7px;font-size:12px;color:var(--ink-2);margin:6px 0;line-height:1.45}
+li::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--amber);margin-top:6px;flex:0 0 auto}
+li.dim::before{background:var(--ink-3)}
+li em{font-style:normal;color:var(--ink)}
+.code{margin-top:9px;padding:7px 9px;border:1px solid #20202a;border-radius:6px;background:#101014;
+  font:10.5px/1.75 ui-monospace,monospace;color:#98a0b3;white-space:pre-wrap}
+.step{display:flex;gap:8px;padding:6px 0;border-bottom:1px solid #1d1d24;font-size:12px}
+.step:last-child{border-bottom:none}
+.step i{font:10px/1.7 ui-monospace,monospace;color:var(--accent);background:var(--accent-soft);
+  width:16px;height:16px;border-radius:5px;display:grid;place-items:center;font-style:normal;flex:0 0 auto;margin-top:2px}
+.step .w{display:block;color:var(--ink-3);font-size:10.5px}
+#rest{margin-top:16px;border:1px dashed var(--line);border-radius:10px;height:300px;position:relative;overflow:hidden}
+#rest .lab{position:absolute;left:12px;top:10px;font-size:10.5px;color:var(--ink-3)}
+#rest .n{position:absolute;border:1px solid #2b2b35;background:var(--card-2);border-radius:4px;padding:3px 7px;font-size:10.5px;color:#b9b9c4}
+</style></head><body>
+<div id="top">
+  <span class="name"><b>koi</b> 代码沙盘</span>
+  <span class="meta">156 文件 · 可达 155 · 独立脚本 34</span>
+  <span class="meta">只读审计 1481 文件 · 写目标仓 0 字节</span>
+  <span class="grow"></span>
+  <button class="btn">板块</button><button class="btn">文件</button><button class="btn pri">＋ 开工单</button>
+</div>
+<div class="wrap">
+  <div class="ptitle"><h2>信任面板</h2><span class="m">2026-12-10 11:38 · HEAD 027efff</span><span class="pill">8 处判不了</span></div>
+  <div class="grid">
+    <div class="card">
+      <h3>① 查了什么</h3>
+      <div class="big">156<small>源文件</small></div>
+      <div class="row"><span>板块</span><b>25 · 13 已标注</b></div>
+      <div class="row"><span>眼线跑过</span><b>1 / 4</b></div>
+      <div class="row"><span>语法门</span><b>通过</b></div>
+    </div>
+    <div class="card">
+      <h3>② 没查什么</h3>
+      <ul>
+        <li><em>密钥</em>：gitleaks 未安装</li>
+        <li><em>逻辑味道 / 注入</em>：semgrep 缺规则（2 项）</li>
+        <li><em>动态入口</em>：没给 coverage</li>
+        <li><em>12 处板块</em>没写职责</li>
+        <li class="dim">16 条结构性环单列</li>
+        <li class="dim">50 簇 token 克隆只报数</li>
+        <li class="dim">承诺 6 项没通过 / 判不了</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>③ 凭什么信</h3>
+      <div class="row"><span>精确率</span><b>13 / 15</b></div>
+      <div class="row"><span>标注覆盖</span><b>15 / 15</b></div>
+      <div class="row"><span>召回</span><b>8 / 8</b></div>
+      <div class="code">python eval/precision.py --repo koi
+python eval/inject_recall.py --repo koi</div>
+    </div>
+    <div class="card">
+      <h3>④ 下一步</h3>
+      <div class="step"><i>1</i><div>补两只眼线<span class="w">装 gitleaks；给 semgrep 规则</span></div></div>
+      <div class="step"><i>2</i><div>跑承诺门禁<span class="w">node gates/run-gates.mjs</span></div></div>
+      <div class="step"><i>3</i><div>看 15 张修复单<span class="w">先看 csp/payload.dart</span></div></div>
+    </div>
+  </div>
+  <div id="rest"><div class="lab">↓ 下方地图沿用现有沙盘</div>
+    <span class="n" style="left:110px;top:90px">core</span>
+    <span class="n" style="left:300px;top:70px">pages</span>
+    <span class="n" style="left:470px;top:140px">plugins</span>
+    <span class="n" style="left:640px;top:90px">runtimes</span>
+  </div>
+</div>
+</body></html>

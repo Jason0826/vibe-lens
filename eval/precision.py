@@ -232,11 +232,15 @@ def main() -> int:
         print(f"扫描结果属于「{fname}」，不是「{args.repo}」：{findings_path}")
         return 2
     labels = load_labels(labels_path, args.repo)
+    # HEAD 锚（2026-12-10 审计）：精确率是关于"某一版代码"的陈述。只核仓名不够——
+    # 同一仓隔天再跑，发现集合变了，数字就该变；换台机器复算前先对一下 HEAD。
+    head = (findings.get("snapshot") or {}).get("repo_head") or "未记录"
     sc = score(collect(findings), labels)
 
     if args.json:
-        print(json.dumps({"repo": args.repo, **sc}, ensure_ascii=False, indent=2))
+        print(json.dumps({"repo": args.repo, "head": head, **sc}, ensure_ascii=False, indent=2))
     else:
+        print(f"取数 HEAD {str(head)[:8]}（标注要对得上这一版；换台机器先核 HEAD）")
         print_score(args.repo, sc, labels_path)
 
     if sc["unlabeled"] or sc["stale"]:
