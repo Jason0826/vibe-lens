@@ -21,7 +21,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # 版本号只在这一处声明：CHANGELOG.md 顶部必须与它一致（self_check 会对账，
 # 防"代码一处、文档一处"的漂移，规则 6/27）。发版时改这里 + CHANGELOG + 打 tag。
-VERSION = "0.6.17"
+VERSION = "0.6.18"
 
 DIRECTIVE_RE = re.compile(r"^\s*(?:import|export|part)\s+['\"]([^'\"]+)['\"]", re.M)
 NAME_RE = re.compile(r"^name:\s*([^\s#]+)", re.M)
@@ -3079,6 +3079,16 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     graph = {"repo": findings["repo"], "nodes": all_nodes, "edges": all_edges}
     (out_dir / "graph.json").write_text(json.dumps(graph, ensure_ascii=False, indent=1), encoding="utf-8")
 
+    # 时间线 / 热点 / 修复单 / 信任面板：都要在渲染页面**之前**算好——页面里的 F 是这一刻的快照，
+    # 也算进产出；晚了就只剩 findings.json 有、页面没有（两处不一致）。
+    findings["hotspots"] = build_hotspots(findings, commits, history_window)
+    findings["timeline"] = build_timeline(findings.get("diff"))
+    _tk = build_tickets(findings, repo)
+    (out_dir / "tickets.json").write_text(json.dumps(_tk, ensure_ascii=False, indent=1), encoding="utf-8")
+    (out_dir / "tickets.md").write_text(tickets_markdown(_tk, repo.name), encoding="utf-8")
+    findings["_tickets"] = {"count": len(_tk["tickets"]), "file": "tickets.json"}
+    findings["trust"] = build_trust(findings, goals, _tk)
+
     tpl = (Path(__file__).resolve().parent / "template.html").read_text(encoding="utf-8")
     stamp = json.dumps({"built": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
                         "repo": str(repo)}, ensure_ascii=False)
@@ -3100,14 +3110,10 @@ def scan(repo: Path, out_dir: Path, analyze: bool, labels_path: Path = None, rul
     # 语法门结果必须**落盘**：只活在内存里，报告和下一个 agent 就看不到"这次到底跑没跑门"（原则 47）。
     # 页面里嵌的 findings 不含 _gate（门检的就是这一页；加了它就成了"检的和发的不一致"）。
     findings["_gate"] = js_gate(out_dir / f"{repo.name}-map.html")
-    # 时间线与热点（#8）：churn 来自上面那次 git log（同一份数据，不重跑）；结论全从既有判定取
-    findings["hotspots"] = build_hotspots(findings, commits, history_window)
-    findings["timeline"] = build_timeline(findings.get("diff"))
-    # 修复单（#7）：独立产物，不进判定——findings 里只留一个指针（docs/design/fix-tickets.md）
-    _tk = build_tickets(findings, repo)
-    (out_dir / "tickets.json").write_text(json.dumps(_tk, ensure_ascii=False, indent=1), encoding="utf-8")
-    (out_dir / "tickets.md").write_text(tickets_markdown(_tk, repo.name), encoding="utf-8")
-    findings["_tickets"] = {"count": len(_tk["tickets"]), "file": "tickets.json"}
+    # 语法门在页面渲染之后才跑（门检的就是那一页）；把结果补进 trust 再落盘，
+    # 页面里的那一格显示"见 findings"——不假装它当时已经有值。
+    if isinstance(findings.get("trust"), dict):
+        findings["trust"].setdefault("checked", {})["gate"] = (findings["_gate"] or {}).get("status")
     (out_dir / "findings.json").write_text(json.dumps(findings, ensure_ascii=False, indent=1), encoding="utf-8")
     return findings
 
@@ -3133,6 +3139,90 @@ def _tk_clone_done(rate):
     if rate >= 0.5:
         return "这是真重复：抽成公共件；重扫后该簇消失且 diff.clones.grew == false"
     return "共变率 <50%：长得像不等于重复，别硬抽；确认后重扫该簇不许再出现新的"
+
+
+TRUST_SCHEMA = 1
+TRUST_NEXT = 3             # 下一步最多列几张单（取舍可见，规则 18）
+
+
+def build_trust(findings, goals, tickets):
+    """信任面板（可观测性 v1）：回答"我能不能信这次体检"，不是再报一遍数字。
+
+    四段固定：查了什么（checked）/ 没查什么（unknown，逐条给原因）/ 凭什么信（evidence，
+    带取数时刻与只读证据）/ 下一步（next，直接取修复单前几张）。
+    **没查什么必须点名**——"不知道哪里没查"正是 vibe coding 最缺的那种安全感。
+    """
+    rn = Path(findings.get("repo") or "").name
+    caps = findings.get("capabilities") or []
+    ran = [c for c in caps if c.get("status") == "ran"]
+    unknown = []
+    if findings.get("analyzer_off"):
+        unknown.append({"kind": "eyes", "text": "独立眼线没跑（--no-analyze 显式关掉了）——类型/密钥/逻辑味道都没查"})
+    for c in caps:
+        if c.get("status") == "missing":
+            unknown.append({"kind": "eye-missing", "text": f"{c.get('label')}：{c.get('detail')}"})
+        elif c.get("status") == "installed" and c.get("key") != "logic.types":
+            unknown.append({"kind": "eye-blocked", "text": f"{c.get('label')}：{c.get('detail')}"})
+    cov = findings.get("coverage") or {}
+    if not cov.get("available"):
+        unknown.append({"kind": "coverage",
+                        "text": "没给 coverage：动态入口未知——静态死码也可能是活代码（--coverage 可补）"})
+    labels = findings.get("labels") or {}
+    total_lab, labeled = labels.get("total") or 0, labels.get("labeled") or 0
+    if labeled < total_lab:
+        unknown.append({"kind": "labels",
+                        "text": f"板块职责 {labeled}/{total_lab} 未标注——地图知道谁连谁，不知道它干嘛"})
+    struct = (findings.get("rules") or {}).get("structural_cycles") or []
+    if struct:
+        unknown.append({"kind": "structural",
+                        "text": f"{len(struct)} 条结构性环单列、不计待处理（口径：父子板块/组装根接线，不是真缠绕）"})
+    tok = findings.get("clones_token") or []
+    if tok:
+        unknown.append({"kind": "token",
+                        "text": f"{len(tok)} 簇 token 克隆只报数、不判该不该抽（默认不做建议）"})
+    if goals:
+        un = [i for i in goals.get("items") or [] if i.get("state") != "pass"]
+        if un:
+            head = "、".join(f"{i.get('id')}（{i.get('state')}）" for i in un[:2])
+            unknown.append({"kind": "goals",
+                            "text": f"承诺 {len(un)} 项没通过/判不了：{head}" + ("…" if len(un) > 2 else "")})
+    else:
+        unknown.append({"kind": "goals", "text": "没提供验收单（--goals）：承诺达成与这一格判不了，不是通过"})
+
+    stats = findings.get("scan_stats") or {}
+    nxt = [{"id": t["id"], "kind": t["kind"], "where": t["where"], "why": (t.get("why") or "")[:90]}
+           for t in (tickets or {}).get("tickets", [])[:TRUST_NEXT]]
+    if not nxt and (findings.get("capabilities") or []):
+        miss = [c for c in caps if c.get("status") != "ran"]
+        if miss:
+            nxt = [{"id": f"tool:{c.get('tool')}", "kind": "tool", "where": c.get("tool"),
+                    "why": f"装上就能补查：{c.get('label')}"} for c in miss[:TRUST_NEXT]]
+    return {
+        "schema_version": TRUST_SCHEMA,
+        "headline": f"能看见一部分，另有 {len(unknown)} 处判不了",
+        "checked": {
+            "source_files": (findings.get("totals") or {}).get("source_files"),
+            "modules": len(findings.get("modules") or []),
+            "labels": {"labeled": labeled, "total": total_lab},
+            "eyes_ran": len(ran), "eyes_total": len(caps),
+            "coverage": bool(cov.get("available")),
+            "gate": (findings.get("_gate") or {}).get("status"),
+        },
+        "unknown": unknown,
+        "evidence": {
+            "scanned_at": (findings.get("snapshot") or {}).get("scanned_at"),
+            "repo_head": (findings.get("snapshot") or {}).get("repo_head"),
+            "target_writes": stats.get("target_writes"),
+            "files_fingerprinted": stats.get("files_fingerprinted"),
+            "read_only_verified": stats.get("read_only_verified"),
+            # 复算命令按仓名给，页面直接显示，读者能自己重算（规则 44）
+            "recompute": [f"python src/vibe_lens.py --repo {rn} --no-analyze",
+                          f"python eval/precision.py --repo {rn}"],
+            "goals": (goals or {}).get("totals"),
+        },
+        "next": nxt,
+    }
+
 
 
 def build_tickets(findings, repo: Path):
@@ -3971,6 +4061,13 @@ def main():
         print(f"热点 {_hot['total']} 处（churn ≥ {_hot['min_churn']} 且挂着结论）；"
               f"先看 {first['file']}（改过 {first['churn']} 次：{'、'.join(first['why'])}）"
               + (f"；另有 {_hot['dropped']} 处未列" if _hot.get("dropped") else ""))
+    _tr = f.get("trust") or {}
+    if _tr:
+        print(f"信任：{_tr.get('headline')}（页面顶部「信任面板」可展开，机器读 findings.trust）")
+        for u in (_tr.get("unknown") or [])[:3]:
+            print(f"  · 没查：{u.get('text')}")
+        if len(_tr.get("unknown") or []) > 3:
+            print(f"  · 另有 {len(_tr['unknown']) - 3} 处缺口，展开看")
     print(f"输出 -> {out_dir}")
     # 目标验收：和上面的体检**分开两段**——体检判"代码"（本工具自己算），验收判"承诺"（只判证据）。
     # 两段不合成一个分数（统一分数只会诱导刷分，规则 49/50）。判定在 scan 之前就算好了，这里只落盘与打印。

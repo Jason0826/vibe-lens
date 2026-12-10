@@ -92,6 +92,24 @@
 #mxgrid .mxlab.col { writing-mode:vertical-rl; transform:rotate(180deg); max-width:14px; height:96px; align-self:end; justify-self:center; }
 #moddrill { position:fixed; left:20px; bottom:42px; z-index:61; background:#0a1220f2; border:1px solid #22d3ee;
   border-radius:6px; padding:6px 12px; cursor:pointer; color:#22d3ee; font-size:12px; display:none; }
+/* 信任面板（可观测性 v1）：默认一行，点开四段——查了什么 / 没查什么 / 凭什么信 / 下一步 */
+#trust { margin:8px 12px 0; border:1px solid #24506f; border-radius:9px;
+  background:linear-gradient(180deg,#0b1a2b,#091320); }
+#trust .tline { display:flex; gap:10px; align-items:baseline; padding:8px 12px; cursor:pointer; font-size:12px; }
+#trust .tmark { color:var(--cyan); } #trust .tline b { color:#e8f4ff; }
+#trust .tmore { margin-left:auto; color:var(--dim); font-size:11px; white-space:nowrap; }
+#trust.collapsed #trustBody { display:none; }
+#trust .tgrid { display:grid; grid-template-columns:1fr 1.25fr 1.15fr 1fr; gap:10px; padding:0 12px 11px; }
+#trust .tcard { border:1px solid var(--line); background:var(--panel); border-radius:7px; padding:8px 10px; font-size:11px; }
+#trust .tcard h4 { margin:0 0 6px; font-size:11px; color:#bcd3ea; display:flex; gap:6px; }
+#trust .tcard h4 em { font-style:normal; color:var(--dim); font-weight:400; }
+#trust ul { margin:2px 0 0; padding-left:14px; } #trust li { margin:1px 0; }
+#trust .warn li { color:#f4cf87; }
+#trust code { display:block; margin-top:5px; white-space:pre-wrap;
+  font:10px/1.5 Consolas,monospace; background:#071019; border:1px solid #16293d; border-radius:5px; padding:4px 6px; color:#9fd7e8; }
+#trust .tstep { display:flex; gap:6px; align-items:baseline; margin:1px 0; }
+#trust .tstep b { width:14px; height:14px; border-radius:50%; background:#123049; color:var(--cyan); font-size:9px;
+  display:inline-grid; place-items:center; flex:0 0 auto; }
 </style>
 </head>
 <body>
@@ -105,6 +123,14 @@
   <button id="matrixBtn" onclick="openMatrix()" title="板块邻接矩阵：一行一列一个板块，有依赖的格子才亮">矩阵</button>
   <button id="kickoffBtn" onclick="openKickoff()">📋 项目开工单</button>
   <span class="stamp" id="stamp"></span>
+</div>
+<div id="trust" class="collapsed">
+  <div class="tline" onclick="toggleTrust()">
+    <span class="tmark">▍</span><b>信任面板</b>
+    <span id="trustHead" class="thead-line"></span>
+    <span class="tmore" id="trustMore">展开 ▾</span>
+  </div>
+  <div id="trustBody"></div>
 </div>
 <div id="health" hidden>
   <div class="hrow">
@@ -631,6 +657,45 @@ function renderGoals() {
   box.innerHTML = rows + dif;
 }
 renderGoals();
+
+// ---- 信任面板（可观测性 v1）：一屏回答"我能不能信这次体检" ----
+// 数据全部来自 F.trust（扫描时 build_trust 算好，页面只渲染，不另算一套）。
+function toggleTrust() {
+  const el = document.getElementById("trust");
+  el.classList.toggle("collapsed");
+  document.getElementById("trustMore").textContent =
+    el.classList.contains("collapsed") ? "展开 ▾" : "收起 ▴";
+}
+function renderTrust() {
+  const T = F.trust || {};
+  const head = document.getElementById("trustHead");
+  if (!T.schema_version) { head.textContent = "（这份产物没有信任面板——旧页面，重扫一次即可）"; return; }
+  const c = T.checked || {}, L = c.labels || {};
+  head.innerHTML = `${T.headline}　<span style="color:var(--dim)">查了 ${c.source_files ?? "?"} 文件 · `
+    + `眼线 ${c.eyes_ran || 0}/${c.eyes_total || 0} · 标注 ${L.labeled || 0}/${L.total || 0}</span>`;
+  const U = (T.unknown || []).map(u => `<li>${u.text}</li>`).join("") || "<li>没有已知缺口</li>";
+  const E = T.evidence || {};
+  const N = (T.next || []).map((n, i) =>
+    `<div class="tstep"><b>${i + 1}</b><span>${n.kind} · ${n.id}<div style="color:var(--dim)">${n.where || ""}</div></span></div>`
+  ).join("") || `<div style="color:var(--dim)">没有要修的东西</div>`;
+  document.getElementById("trustBody").innerHTML = `<div class="tgrid">
+    <div class="tcard"><h4>① 查了什么 <em>机器跑了</em></h4>
+      <div>${c.source_files ?? "?"} 文件 · ${c.modules ?? "?"} 板块 · ${L.labeled || 0}/${L.total || 0} 已标注</div>
+      <div style="color:var(--dim)">眼线 ${c.eyes_ran || 0}/${c.eyes_total || 0} · coverage ${c.coverage ? "已给" : "未给"} · 语法门 ${c.gate || "见 findings"}</div></div>
+    <div class="tcard"><h4>② 没查什么 <em>不替你猜</em></h4><ul class="warn">${U}</ul></div>
+    <div class="tcard"><h4>③ 凭什么信 <em>可复算</em></h4>
+      <div>取数 ${E.scanned_at || "?"} · HEAD ${String(E.repo_head || "未记录").slice(0, 8)}</div>
+      <div>只读审计：写目标仓 ${E.target_writes ?? "?"} 字节 · ${E.files_fingerprinted ?? "?"} 文件指纹</div>
+      <code>${(E.recompute || []).join("\n")}</code></div>
+    <div class="tcard"><h4>④ 下一步 <em>先做这几件</em></h4>${N}</div>
+  </div>`;
+}
+renderTrust();
+// 无头验收入口：展开信任面板
+if (location.hash === "#selftest-trust") setTimeout(() => {
+  const el = document.getElementById("trust");
+  if (el && el.classList.contains("collapsed")) toggleTrust();
+}, 120);
 
 // 交互自检钩子（无头截图用）：#selftest-goals 高亮第一条验收单
 if (location.hash === "#selftest-goals") setTimeout(() => {

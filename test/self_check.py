@@ -2161,6 +2161,30 @@ check("页面上有目标验收面板与渲染函数（与体检分开两段，�
       'id="goals"' in _goals_page and "function renderGoals" in _goals_page
       and "达成率" not in _goals_page, "panel missing")
 
+# ---- 信任面板（可观测性 v1）：把"查了什么 / 没查什么 / 凭什么信 / 下一步"压成一份数据 ----
+# 设计动机（2026-12-10）：vibe coding 最大的问题是看不见，不是写错。面板要能回答"我能不能信这次体检"。
+_tr = _tk.get("trust") or {}
+check("信任面板落进 findings：四段齐全（查了什么/没查什么/凭什么信/下一步）",
+      _tr.get("schema_version") == 1 and all(k in _tr for k in ("checked", "unknown", "evidence", "next")),
+      str(list(_tr))[:200])
+check("没查什么要具体点名（这次没跑眼线 + 没给 coverage）",
+      any("眼线" in u.get("text", "") or "--no-analyze" in u.get("text", "") for u in _tr.get("unknown") or [])
+      and any("coverage" in u.get("text", "") for u in _tr.get("unknown") or []),
+      str(_tr.get("unknown"))[:300])
+check("凭什么信带取数时刻与只读证据（不是一句「相信我们」）",
+      bool((_tr.get("evidence") or {}).get("scanned_at")) and "target_writes" in (_tr.get("evidence") or {}),
+      str(_tr.get("evidence"))[:200])
+_tk_ids = [t["id"] for t in (json.loads((_tk_out / "tickets.json").read_text(encoding="utf-8")).get("tickets") or [])]
+check("下一步直接取自修复单（前 3 张，不另编一份建议）",
+      [n.get("id") for n in (_tr.get("next") or [])] == _tk_ids[:3], str(_tr.get("next"))[:300])
+_tpl_trust = (ROOT / "src" / "template.html").read_text(encoding="utf-8")
+check("页面有信任面板的钩子与折叠入口（#selftest-trust）",
+      'id="trust"' in _tpl_trust and "renderTrust" in _tpl_trust and "#selftest-trust" in _tpl_trust,
+      "trust hooks missing")
+check("信任面板进了产物页（页面里的 F.trust 不是空的）",
+      '"trust"' in (_tk_out / "fixture-map.html").read_text(encoding="utf-8"),
+      "page missing trust")
+
 print("=" * 40)
 if failures:
     print(f"SELF-CHECK FAIL：{len(failures)} 项不过 -> {failures}")

@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>信任面板 · 方案 B（右栏卡）</title>
+<style>
+:root{--bg:#060b14;--panel:#0d1726;--line:#1d3b57;--cyan:#22d3ee;--dim:#8aa0bb;--amber:#f0b849;--green:#4ade80;--red:#ef4444;}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#dbe7f3;font:13px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}
+#head{display:flex;gap:14px;align-items:center;padding:12px 18px;border-bottom:1px solid var(--line);background:#081120}
+h1{font-size:18px;margin:0;color:#e8f4ff}h1 b{color:var(--cyan)}
+.stat{font-size:11px;color:var(--dim)}.spacer{flex:1}
+.ghost{border:1px solid var(--line);background:#0d1726;color:#cfe3f7;border-radius:7px;padding:4px 10px;font-size:12px}
+#body{display:flex;height:calc(100vh - 52px)}
+#map{flex:1;position:relative;background:radial-gradient(circle at 35% 45%,#0e2135 0,#0a1624 60%)}
+#map .grain{position:absolute;inset:0;background-image:linear-gradient(#0e1c2c 1px,transparent 1px),linear-gradient(90deg,#0e1c2c 1px,transparent 1px);background-size:26px 26px;opacity:.5}
+#map .hint{position:absolute;left:18px;bottom:16px;color:#5c7893;font-size:11px}
+.node{position:absolute;border:1px solid #2b5a7e;background:#0f2033;border-radius:5px;padding:4px 8px;font-size:11px;color:#bfd8ee}
+/* ── 右栏 ── */
+#rail{width:352px;border-left:1px solid var(--line);background:#081120;overflow:auto;padding:12px}
+.railcard{border:1px solid #24506f;border-radius:9px;background:linear-gradient(180deg,#0b1a2b,#091320);padding:10px 12px;margin-bottom:12px}
+.rt{display:flex;align-items:baseline;gap:8px}
+.rt b{font-size:13px;color:#e8f4ff}.rt span{font-size:10px;color:var(--dim)}
+.rt .dot{margin-left:auto;font-size:10px;color:var(--amber);border:1px solid #6b4a12;background:#2a1d07;border-radius:10px;padding:1px 7px}
+.row{display:flex;gap:8px;align-items:flex-start;padding:6px 0;border-bottom:1px dashed #14293c}
+.row:last-child{border-bottom:none}
+.row .k{width:72px;flex:0 0 auto;color:#9fc0da;font-size:11px}
+.row .v{font-size:11px;color:#cfe3f7}
+.row .v .n{font-size:15px;color:#eaf6ff;font-weight:600;margin-right:4px}
+.small{font-size:10px;color:var(--dim)}
+ul{margin:4px 0 0;padding-left:15px}li{margin:2px 0;font-size:11px}
+.warn li{color:#f4cf87}.ok{color:var(--green)}.am{color:var(--amber)}
+.cmd{font:10px/1.5 Consolas,monospace;background:#071019;border:1px solid #16293d;border-radius:5px;padding:5px 7px;color:#9fd7e8;margin-top:6px;white-space:pre-wrap}
+.pill{display:inline-block;border:1px solid #2a4a66;border-radius:4px;padding:0 5px;margin:1px 4px 1px 0;font-size:10px;color:#a9c7e0}
+.h{font-size:12px;color:#bcd3ea;margin:9px 0 2px;display:flex;gap:6px;align-items:center}
+.h em{font-style:normal;font-size:10px;color:var(--dim);font-weight:400}
+.chip{display:flex;gap:8px;align-items:flex-start;padding:4px 0}
+.chip i{width:16px;height:16px;border-radius:50%;background:#123049;color:var(--cyan);font-style:normal;font-size:10px;display:grid;place-items:center;flex:0 0 auto;margin-top:2px}
+</style></head><body>
+<div id="head">
+  <h1><b>koi</b> 代码沙盘</h1>
+  <span class="stat">规模 156 文件 · 可达 155 · 独立脚本 34</span>
+  <span class="stat">只读审计：读 156 文件 · 写目标仓 0 字节 ✓</span>
+  <span class="stat">快照 2026-12-10 11:30 · 027efff</span>
+  <span class="spacer"></span>
+  <button class="ghost">板块</button><button class="ghost">文件</button>
+  <button class="ghost" style="border-color:#22d3ee;color:#22d3ee">＋ 项目开工单</button>
+</div>
+<div id="body">
+  <div id="map">
+    <div class="grain"></div>
+    <div class="node" style="left:100px;top:120px">core</div>
+    <div class="node" style="left:300px;top:90px">pages</div>
+    <div class="node" style="left:480px;top:180px">plugins</div>
+    <div class="node" style="left:640px;top:110px">runtimes</div>
+    <div class="node" style="left:260px;top:280px">src</div>
+    <div class="node" style="left:620px;top:330px">engine</div>
+    <div class="hint">图还是原来那张（这里只示意位置）</div>
+  </div>
+  <div id="rail">
+    <div class="railcard">
+      <div class="rt"><b>▍信任面板</b><span>11:30 · HEAD 027efff</span><span class="dot">9 处判不了</span></div>
+
+      <div class="h">① 查了什么 <em>机器跑了</em></div>
+      <div class="row"><div class="k">源文件</div><div class="v"><span class="n">156</span>板块 25（13 已标注）</div></div>
+      <div class="row"><div class="k">眼线</div><div class="v"><span class="n">1/4</span>跑过：dart analyze 0 条<span class="small">（gitleaks 未装 / semgrep 无规则 / 无 coverage）</span></div></div>
+      <div class="row"><div class="k">图判据</div><div class="v"><span class="pill">死码 1</span><span class="pill">重复 9</span><span class="pill">结构 5</span></div></div>
+
+      <div class="h">② 没查什么 <em>不替你猜</em></div>
+      <ul class="warn">
+        <li>密钥：gitleaks 未安装</li>
+        <li>逻辑味道 / 注入：semgrep 缺规则（2 项）</li>
+        <li>动态入口：没给 coverage</li>
+        <li>承诺 6 项全判不了：证据过期 2 · 命令未跑 2 · 分母漂移 1 · 等人实测 1</li>
+      </ul>
+
+      <div class="h">③ 凭什么信 <em>判据与评测</em></div>
+      <div class="row"><div class="k">精确率</div><div class="v"><span class="n">13/15</span><span class="small">死码 1/1 · 克隆 8/9 · 环 0/1 · 枢纽 4/4</span></div></div>
+      <div class="row"><div class="k">标注</div><div class="v"><span class="ok">15/15</span><span class="small">带理由与署名，改代码同 PR</span></div></div>
+      <div class="row"><div class="k">召回</div><div class="v"><span class="n">8/8</span><span class="small">注入实验（真仓副本）</span></div></div>
+      <div class="cmd">python eval/precision.py --repo koi
+python eval/inject_recall.py --repo koi</div>
+
+      <div class="h">④ 下一步 <em>先做这三件</em></div>
+      <div class="chip"><i>1</i><div>补两只眼线<small class="small">装 gitleaks；给 semgrep 规则</small></div></div>
+      <div class="chip"><i>2</i><div>跑承诺门禁<small class="small">node gates/run-gates.mjs</small></div></div>
+      <div class="chip"><i>3</i><div>看 15 张修复单<small class="small">先看 csp/payload.dart（仅脚本引用）</small></div></div>
+    </div>
+  </div>
+</div>
+</body></html>
